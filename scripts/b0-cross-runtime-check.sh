@@ -5,8 +5,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_BIN="$ROOT/bin/relembra"
 TS_REPO="${TS_REPO:-$ROOT/../relembra}"
 TS_BIN="${TS_BIN:-$TS_REPO/bin/relembra}"
-test -x "$TS_BIN" && test "$("$TS_BIN" --version)" != "$("$BLOOD_BIN" --version)" || {
-  echo "Set TS_BIN to the independent TypeScript CLI" >&2
+test -x "$TS_BIN" && test "$("$TS_BIN" --version)" = "relembra 1.0.0-beta.22" &&
+    [[ "$("$TS_BIN" --help)" == *"relembra audit"* ]] || {
+  echo "Set TS_BIN to the TypeScript CLI built from 3bee39b" >&2
   exit 1
 }
 SCOPE="b0/interop"

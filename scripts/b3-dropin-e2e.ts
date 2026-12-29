@@ -7,13 +7,16 @@ const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
 const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
 if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
-const version = spawnSync(tsBin, ["--version"], {encoding:"utf8"});
-if (version.status !== 0 || version.stdout === spawnSync(bloodBin, ["--version"], {encoding:"utf8"}).stdout) {
-  throw Error("Expected an independent TypeScript CLI in TS_BIN");
+const version = spawnSync(tsBin, ["--version"], { encoding: "utf8" });
+const help = spawnSync(tsBin, ["--help"], { encoding: "utf8" });
+if (version.status !== 0 || version.stdout.trim() !== "relembra 1.0.0-beta.22" ||
+    help.status !== 0 || !help.stdout.includes("relembra audit")) {
+  throw Error("Set TS_BIN to the TypeScript CLI built from 3bee39b");
+
 }
-const agyHook = "/Users/mneves/.local/bin/relembra-agy-hook";
-const simScript = "/Users/mneves/.local/bin/relembra-sim.ts";
-const syncScript = "/Users/mneves/dev/fleet/agents/launchers/relembra-sync";
+const agyHook = join(homedir(), ".local/bin/relembra-agy-hook");
+const simScript = join(homedir(), ".local/bin/relembra-sim.ts");
+const syncScript = process.env.RELEMBRA_SYNC_BIN ?? join(homedir(), "dev/fleet/agents/launchers/relembra-sync");
 
 const work = mkdtempSync(join(tmpdir(), "rb-b3-e2e-"));
 

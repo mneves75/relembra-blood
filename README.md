@@ -46,9 +46,9 @@ Run `bun scripts/handoff-bot-e2e.ts` after building `bin/relembra`.
 
 - `packages/core`: `caps: []` — pure guard, pt-BR/en accent-folded tokenizer/stemmer, BM25 constants, CaMeL XML escaping, UTF-8 byte-safe slicing, `AGENT_INSTRUCTIONS_TEXT`, overlap/one-time audit helpers. Zero `.Net`, zero `.Fs`, zero `.Process`, zero FFI.
 - `packages/verify_models`: `caps: []`, `test_caps: []` — exhaustive BFS models using Blood `pkg/verify` (`MemoryLifecycle`, `ErasureOutbox`, `AuthorityFence`, `OpIdIdempotency`) plus 4 fail-first `verify.breaks` mutation gates.
-- `packages/mcp`: `caps: []` — Blood `pkg/mcp` (`jsonrpc 0.1.0`, `mcp 0.1.0`) 9-tool catalog, session, and line framer.
-- `apps/relembra`: `caps: [.Clock, .Env, .Fs, .Process, .Stdio]` — compiler-enforced zero `.Net`; builds to a `670 KB` macOS arm64 release binary (`bin/relembra`).
-- `packages/store_sqlite3`: `caps: [.Clock, .Fs, .Stdio]`, granted `allow_ffi: true` solely for its narrow audited C shim (`c/shim.c`, `c/json_mini.h`, `rb_sqlite_*`) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
+- `packages/mcp`: `caps: []` — Blood `pkg/mcp` (`jsonrpc 0.1.0`, `mcp 0.1.0`) 10-tool catalog, session, and line framer.
+- `apps/relembra`: `caps: [.Clock, .Env, .Fs, .Process, .Stdio]` — compiler-enforced zero `.Net`; builds a native CLI (`bin/relembra`).
+- `packages/store_sqlite3`: `caps: [.Clock, .Env, .Fs, .Process, .Stdio]`, granted `allow_ffi: true` for its native layer (`c/shim.c`, `c/sys_workspace.c`, `c/transfer.c` and local headers) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
 
 Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression indexes (`memories_by_origin`), lacks `PRAGMA secure_delete = ON`, `PRAGMA data_version`, and `VACUUM INTO`, and defaults new files to `0644`.
 
@@ -66,10 +66,13 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 
 ## CLI and MCP compatibility
 
-The reference is Relembra TypeScript `3bee39b` (`1.0.0-beta.22`), a sibling checkout
-at `../relembra`. Build the native CLI into `bin/relembra` and the reference CLI
+The reference is the Relembra TypeScript CLI built from `3bee39b`, a sibling checkout
+at `../relembra`. Both that commit and npm `1.0.0-beta.22` report the same version.
+The npm release predates audit and setup. Build the native CLI into `bin/relembra` and the reference CLI
 into the sibling's `bin/relembra` or set `TS_BIN` to its executable path. Never use
 the ambient default as the reference. Run with isolated synthetic stores.
+For the launcher tests, set `RELEMBRA_SYNC_BIN` to the sync executable and
+install `relembra-agy-hook` and `relembra-sim.ts` under `~/.local/bin`.
 
 ```sh
 bun scripts/mcp-contract.ts
@@ -88,7 +91,7 @@ bun eval/main.ts -- "$RELEMBRA_BINARY" --eval-candidate
 ```
 
 Expect six literal version mismatches in the unmodified CLI suite. The focused
-rerun expects Blood's own version, `0.2.0`, without changing the executable.
+rerun expects Blood's own version, `0.3.0`, without changing the executable.
 The help footer points to the TS CLI reference. This comparison covers the
 standalone CLI, stdio MCP tools and the local SQLite format. It does not
 exercise separate npm APIs or a PostgreSQL deployment. Recheck the generated

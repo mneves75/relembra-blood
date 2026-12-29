@@ -1,6 +1,6 @@
 Package {
     name: "store_sqlite3"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [
         Dep {
