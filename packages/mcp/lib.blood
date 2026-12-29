@@ -1,0 +1,44 @@
+namespace relembra_mcp
+
+pub fn new_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools = Vec.new<mcp.Tool>()
+    tools.push(mcp.Tool.new("wake", "Return bounded starting block of live memories", mcp.Schema.empty_object()))
+    tools.push(mcp.Tool.new("find", "Ranked search over authorized live memories", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"query\"]}")?))
+    tools.push(mcp.Tool.new("brief", "Compile bounded topic brief", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"topic\":{\"type\":\"string\"},\"budgetBytes\":{\"type\":\"integer\"}},\"required\":[\"topic\"]}")?))
+    tools.push(mcp.Tool.new("note", "Save one curated fact (<= 280 UTF-8 bytes)", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"},\"opId\":{\"type\":\"string\"}},\"required\":[\"text\"]}")?))
+    tools.push(mcp.Tool.new("supersede", "Replace a live memory with a new line", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"memoryId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"memoryId\",\"text\"]}")?))
+    tools.push(mcp.Tool.new("retract", "Hide a memory from agents", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"memoryId\":{\"type\":\"string\"}},\"required\":[\"memoryId\"]}")?))
+    tools.push(mcp.Tool.new("zoom", "Inspect one memory by id", mcp.Schema.parse("{\"type\":\"object\",\"properties\":{\"memoryId\":{\"type\":\"string\"}},\"required\":[\"memoryId\"]}")?))
+    tools.push(mcp.Tool.new("audit", "Run read-only memory hygiene checks", mcp.Schema.empty_object()))
+    tools.push(mcp.Tool.new("instructions", "Print concise agent memory protocol", mcp.Schema.empty_object()))
+    mcp.Catalog.new(mcp.Catalog.Spec { tools })?
+}
+
+pub fn new_session() -> mcp.Session fails { mcp.Error } {
+    let cfg = mcp.Session.Config.new("relembra-blood", "0.1.0")
+    let catalog = new_catalog()?
+    mcp.Session.new(cfg, catalog)?
+}
+
+pub fn new_framer() -> mcp.LineFramer fails { mcp.Error } {
+    mcp.LineFramer.new(1048576)?
+}
+
+test "mcp session exposes 9 tools and handles initialize and tools/list" {
+    let s = new_session()?
+    let init_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}"
+    let _ev1 = s.feed(init_req)
+    let out1 = s.take_outbound()
+    assert out1.len() >= 1
+    let init_json = out1[0].bytes.to_str()?
+    assert init_json.contains("relembra-blood")
+
+    let list_req = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"
+    let _ev2 = s.feed(list_req)
+    let out2 = s.take_outbound()
+    assert out2.len() >= 1
+    let list_json = out2[0].bytes.to_str()?
+    assert list_json.contains("\"find\"")
+    assert list_json.contains("\"supersede\"")
+    assert list_json.contains("\"instructions\"")
+}

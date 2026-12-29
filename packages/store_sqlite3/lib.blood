@@ -1,0 +1,302 @@
+namespace store_sqlite3
+
+extern service RbSqlite {
+    fn now_ms() -> i64 = "rb_sqlite_now_ms";
+    fn exit_code(code: i64) = "rb_sqlite_exit";
+    fn init_store(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_init_store";
+    fn check(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_check";
+    fn note(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        text: std.ffi.CStr,
+        id: std.ffi.CStr,
+        op_id: std.ffi.CStr,
+        principal_id: std.ffi.CStr,
+        agent: std.ffi.CStr,
+        harness: std.ffi.CStr,
+        model: std.ffi.CStr,
+        host: std.ffi.CStr,
+        trust: std.ffi.CStr,
+        pinned: i64,
+        now_ms: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_note";
+    fn find(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        query: std.ffi.CStr,
+        limit: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_find";
+    fn brief(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        topic: std.ffi.CStr,
+        budget_bytes: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_brief";
+    fn wake(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        budget_bytes: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_wake";
+    fn zoom(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        memory_id: std.ffi.CStr,
+        live_only: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_zoom";
+    fn recall(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        limit: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_recall";
+    fn supersede(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        target_id: std.ffi.CStr,
+        new_id: std.ffi.CStr,
+        text: std.ffi.CStr,
+        op_id: std.ffi.CStr,
+        principal_id: std.ffi.CStr,
+        trust: std.ffi.CStr,
+        now_ms: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_supersede";
+    fn retract(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        memory_id: std.ffi.CStr,
+        principal_id: std.ffi.CStr,
+        caller_trust: std.ffi.CStr,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_retract";
+    fn redact(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        memory_id: std.ffi.CStr,
+        principal_id: std.ffi.CStr,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_redact";
+    fn audit(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_audit";
+    fn export_stdio(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        mut err_out: [u8]
+    ) -> i64 = "rb_sqlite_export_stdio";
+    fn bench_find(
+        path: std.ffi.CStr,
+        scope: std.ffi.CStr,
+        query: std.ffi.CStr,
+        runs: i64,
+        mut out: [u8]
+    ) -> i64 = "rb_sqlite_bench_find";
+    fn eval_stdio_loop() -> i64 = "rb_sqlite_eval_stdio_loop";
+}
+
+pub struct StoreResult {
+    code: i64
+    json: str
+}
+
+priv fn decode_buf(buf: [u8], rc: i64) -> StoreResult {
+    if rc >= 0 {
+        let len = rc.to_u64()
+        let s = std.text.from_utf8_slice(buf[0..len]) catch { _ => "{\"ok\":false}" }
+        return StoreResult { code: 0, json: s }
+    }
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0 {
+        n = n + 1
+    }
+    let s = std.text.from_utf8_slice(buf[0..n]) catch { _ => "{\"ok\":false}" }
+    StoreResult { code: rc, json: s }
+}
+
+pub fn now_epoch_ms() -> i64 needs { RbSqlite } {
+    RbSqlite.now_ms()
+}
+
+pub fn exit_code(code: i64) needs { RbSqlite } {
+    RbSqlite.exit_code(code)
+}
+
+pub fn eval_stdio_loop() -> i64 needs { RbSqlite } {
+    RbSqlite.eval_stdio_loop()
+}
+
+pub fn init_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.init_store(p, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn check_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.check(p, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn note_memory(
+    path: str, scope: str, text: str, id: str, op_id: str,
+    principal_id: str, agent: str, harness: str, model: str,
+    host: str, trust: str, pinned: i64, now_ms: i64
+) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let tx = std.ffi.CStr.from_str(text)?
+        let mid = std.ffi.CStr.from_str(id)?
+        let oid = std.ffi.CStr.from_str(op_id)?
+        let pid = std.ffi.CStr.from_str(principal_id)?
+        let ag = std.ffi.CStr.from_str(agent)?
+        let ha = std.ffi.CStr.from_str(harness)?
+        let mo = std.ffi.CStr.from_str(model)?
+        let ho = std.ffi.CStr.from_str(host)?
+        let tr = std.ffi.CStr.from_str(trust)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.note(p, sc, tx, mid, oid, pid, ag, ha, mo, ho, tr, pinned, now_ms, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn find_memories(path: str, scope: str, query: str, limit: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let q = std.ffi.CStr.from_str(query)?
+        let out = Vec.filled<u8>(131072, 0)
+        let rc = RbSqlite.find(p, sc, q, limit, mut out.items.slice_mut(0, 131072))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn brief_memories(path: str, scope: str, topic: str, budget_bytes: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let tp = std.ffi.CStr.from_str(topic)?
+        let out = Vec.filled<u8>(131072, 0)
+        let rc = RbSqlite.brief(p, sc, tp, budget_bytes, mut out.items.slice_mut(0, 131072))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn wake_memories(path: str, scope: str, budget_bytes: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let out = Vec.filled<u8>(131072, 0)
+        let rc = RbSqlite.wake(p, sc, budget_bytes, mut out.items.slice_mut(0, 131072))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn zoom_memory(path: str, scope: str, memory_id: str, live_only: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let mid = std.ffi.CStr.from_str(memory_id)?
+        let out = Vec.filled<u8>(8192, 0)
+        let rc = RbSqlite.zoom(p, sc, mid, live_only, mut out.items.slice_mut(0, 8192))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn recall_memories(path: str, scope: str, limit: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let out = Vec.filled<u8>(131072, 0)
+        let rc = RbSqlite.recall(p, sc, limit, mut out.items.slice_mut(0, 131072))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn supersede_memory(
+    path: str, scope: str, target_id: str, new_id: str, text: str,
+    op_id: str, principal_id: str, trust: str, now_ms: i64
+) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let tid = std.ffi.CStr.from_str(target_id)?
+        let nid = std.ffi.CStr.from_str(new_id)?
+        let tx = std.ffi.CStr.from_str(text)?
+        let oid = std.ffi.CStr.from_str(op_id)?
+        let pid = std.ffi.CStr.from_str(principal_id)?
+        let tr = std.ffi.CStr.from_str(trust)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.supersede(p, sc, tid, nid, tx, oid, pid, tr, now_ms, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn retract_memory(path: str, scope: str, memory_id: str, principal_id: str, caller_trust: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let mid = std.ffi.CStr.from_str(memory_id)?
+        let pid = std.ffi.CStr.from_str(principal_id)?
+        let tr = std.ffi.CStr.from_str(caller_trust)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.retract(p, sc, mid, pid, tr, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn redact_memory(path: str, scope: str, memory_id: str, principal_id: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let mid = std.ffi.CStr.from_str(memory_id)?
+        let pid = std.ffi.CStr.from_str(principal_id)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.redact(p, sc, mid, pid, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn audit_scope(path: str, scope: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let out = Vec.filled<u8>(8192, 0)
+        let rc = RbSqlite.audit(p, sc, mut out.items.slice_mut(0, 8192))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn export_stdio(path: str, scope: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let err_out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.export_stdio(p, sc, mut err_out.items.slice_mut(0, 4096))
+        decode_buf(err_out.view_of(), rc)
+    }
+}
+
+pub fn bench_find(path: str, scope: str, query: str, runs: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let sc = std.ffi.CStr.from_str(scope)?
+        let q = std.ffi.CStr.from_str(query)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.bench_find(p, sc, q, runs, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}

@@ -1,0 +1,20 @@
+Package {
+    name: "store_sqlite3"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep {
+            name: "core"
+            source: .Path { path: "../core" }
+            caps: []
+        }
+    ]
+    ffi: Ffi {
+        symbols: ["rb_sqlite_*"]
+        common: Link {
+            c_sources: ["c/shim.c"]
+            c_flags: ["-O2", "-Wall", "-Wextra", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DQS=0"]
+            libs: ["sqlite3"]
+        }
+    }
+}

@@ -1,0 +1,24 @@
+Package {
+    name: "relembra_cli"
+    version: "0.1.0"
+    entry: "relembra_cli.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep {
+            name: "core"
+            source: .Path { path: "../../packages/core" }
+            caps: []
+        }
+        Dep {
+            name: "relembra_mcp"
+            source: .Path { path: "../../packages/mcp" }
+            caps: []
+        }
+        Dep {
+            name: "store_sqlite3"
+            source: .Path { path: "../../packages/store_sqlite3" }
+            caps: [.Clock, .Fs, .Stdio]
+            allow_ffi: true
+        }
+    ]
+}

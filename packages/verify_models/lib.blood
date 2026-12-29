@@ -1,0 +1,246 @@
+namespace verify_models
+
+// 1. MemoryLifecycle: Live -> Retracted/Superseded -> Redacted (terminal, never served)
+@derive(Copy, Eq, Hash)
+pub enum MemState {
+    Live
+    Retracted
+    Superseded
+    Redacted
+}
+
+@derive(Copy, Eq, Hash)
+pub struct LifecycleState {
+    state: MemState
+    was_redacted: bool
+    served_to_agent: bool
+}
+
+@derive(Copy, Eq)
+pub enum LifecycleAction {
+    Retract
+    Supersede
+    Redact
+    ServeAgent
+    ReviveBug
+}
+
+pub struct LifecycleModel {
+    allow_revive_bug: bool
+}
+
+impl verify.Model<LifecycleState, LifecycleAction> for LifecycleModel {
+    fn init(_m: LifecycleModel, mut out: Vec<LifecycleState>) {
+        out.push(LifecycleState { state: .Live, was_redacted: false, served_to_agent: false })
+    }
+    fn actions(m: LifecycleModel, _s: LifecycleState, mut out: Vec<LifecycleAction>) {
+        out.push(.Retract)
+        out.push(.Supersede)
+        out.push(.Redact)
+        out.push(.ServeAgent)
+        if m.allow_revive_bug { out.push(.ReviveBug) }
+    }
+    fn step(m: LifecycleModel, s: LifecycleState, a: LifecycleAction) -> Option<LifecycleState> {
+        match a {
+            .Retract => if s.state == .Live { .Some(LifecycleState { state: .Retracted, was_redacted: s.was_redacted, served_to_agent: false }) } else { .None },
+            .Supersede => if s.state == .Live { .Some(LifecycleState { state: .Superseded, was_redacted: s.was_redacted, served_to_agent: false }) } else { .None },
+            .Redact => if s.state != .Redacted { .Some(LifecycleState { state: .Redacted, was_redacted: true, served_to_agent: false }) } else { .None },
+            .ServeAgent => if s.state == .Live { .Some(LifecycleState { state: s.state, was_redacted: s.was_redacted, served_to_agent: true }) } else { .None },
+            .ReviveBug => if m.allow_revive_bug && s.state == .Redacted { .Some(LifecycleState { state: .Live, was_redacted: s.was_redacted, served_to_agent: false }) } else { .None },
+        }
+    }
+    fn check(_m: LifecycleModel, s: LifecycleState, mut broken: Vec<verify.FailureId>) {
+        if s.was_redacted && s.state != .Redacted {
+            broken.push(verify.FailureId.invariant("lifecycle", .Custom("redacted_is_terminal")))
+        }
+        if s.state != .Live && s.served_to_agent {
+            broken.push(verify.FailureId.invariant("lifecycle", .Custom("non_live_never_served")))
+        }
+    }
+}
+
+// 2. ErasureOutbox: scrubbed <= redacted, and scrubbed == redacted implies !canary_in_wal
+@derive(Copy, Eq, Hash)
+pub struct ErasureState {
+    redacted: u64
+    scrubbed: u64
+    checkpoint_ok: bool
+    canary_in_wal: bool
+}
+
+@derive(Copy, Eq)
+pub enum ErasureAction {
+    Redact
+    CheckpointTruncate
+    AdvanceScrubbed
+}
+
+pub struct ErasureModel {
+    early_scrub_bug: bool
+}
+
+impl verify.Model<ErasureState, ErasureAction> for ErasureModel {
+    fn init(_m: ErasureModel, mut out: Vec<ErasureState>) {
+        out.push(ErasureState { redacted: 0, scrubbed: 0, checkpoint_ok: true, canary_in_wal: false })
+    }
+    fn actions(_m: ErasureModel, _s: ErasureState, mut out: Vec<ErasureAction>) {
+        out.push(.Redact)
+        out.push(.CheckpointTruncate)
+        out.push(.AdvanceScrubbed)
+    }
+    fn step(m: ErasureModel, s: ErasureState, a: ErasureAction) -> Option<ErasureState> {
+        match a {
+            .Redact => if s.redacted < 2 {
+                .Some(ErasureState { redacted: s.redacted + 1, scrubbed: s.scrubbed, checkpoint_ok: false, canary_in_wal: true })
+            } else { .None },
+            .CheckpointTruncate => if !s.checkpoint_ok {
+                .Some(ErasureState { redacted: s.redacted, scrubbed: s.scrubbed, checkpoint_ok: true, canary_in_wal: false })
+            } else { .None },
+            .AdvanceScrubbed => {
+                if s.scrubbed < s.redacted && (s.checkpoint_ok || m.early_scrub_bug) {
+                    .Some(ErasureState { redacted: s.redacted, scrubbed: s.redacted, checkpoint_ok: s.checkpoint_ok, canary_in_wal: s.canary_in_wal })
+                } else { .None }
+            },
+        }
+    }
+    fn check(_m: ErasureModel, s: ErasureState, mut broken: Vec<verify.FailureId>) {
+        if s.scrubbed > s.redacted {
+            broken.push(verify.FailureId.invariant("erasure", .Custom("scrubbed_bounded")))
+        }
+        if s.scrubbed == s.redacted && s.canary_in_wal {
+            broken.push(verify.FailureId.invariant("erasure", .Custom("wal_clean_when_scrubbed")))
+        }
+    }
+}
+
+// 3. AuthorityFence: monotonic epoch, stale epoch commits rejected
+@derive(Copy, Eq, Hash)
+pub struct FenceState {
+    max_epoch: u64
+    last_committed: u64
+    stale_accepted: bool
+}
+
+@derive(Copy, Eq)
+pub enum FenceAction {
+    Advance
+    WriteCurrent
+    WriteStale
+}
+
+pub struct FenceModel {
+    ignore_fence_bug: bool
+}
+
+impl verify.Model<FenceState, FenceAction> for FenceModel {
+    fn init(_m: FenceModel, mut out: Vec<FenceState>) {
+        out.push(FenceState { max_epoch: 0, last_committed: 0, stale_accepted: false })
+    }
+    fn actions(_m: FenceModel, _s: FenceState, mut out: Vec<FenceAction>) {
+        out.push(.Advance)
+        out.push(.WriteCurrent)
+        out.push(.WriteStale)
+    }
+    fn step(m: FenceModel, s: FenceState, a: FenceAction) -> Option<FenceState> {
+        match a {
+            .Advance => if s.max_epoch < 3 {
+                .Some(FenceState { max_epoch: s.max_epoch + 1, last_committed: s.last_committed, stale_accepted: s.stale_accepted })
+            } else { .None },
+            .WriteCurrent => .Some(FenceState { max_epoch: s.max_epoch, last_committed: s.max_epoch, stale_accepted: s.stale_accepted }),
+            .WriteStale => if m.ignore_fence_bug && s.max_epoch > 0 {
+                .Some(FenceState { max_epoch: s.max_epoch, last_committed: s.max_epoch - 1, stale_accepted: true })
+            } else { .None },
+        }
+    }
+    fn check(_m: FenceModel, s: FenceState, mut broken: Vec<verify.FailureId>) {
+        if s.stale_accepted {
+            broken.push(verify.FailureId.invariant("fence", .Custom("no_stale_commit")))
+        }
+        if s.last_committed > s.max_epoch {
+            broken.push(verify.FailureId.invariant("fence", .Custom("epoch_bounded")))
+        }
+    }
+}
+
+// 4. OpIdIdempotency: same (principal, opId) never writes twice; mismatched fingerprint rejected
+@derive(Copy, Eq, Hash)
+pub struct OpState {
+    op_committed: bool
+    memory_count: u64
+    fp_mismatch_accepted: bool
+}
+
+@derive(Copy, Eq)
+pub enum OpAction {
+    CommitNew
+    RetrySameFp
+    RetryDiffFp
+}
+
+pub struct OpModel {
+    dup_on_retry_bug: bool
+}
+
+impl verify.Model<OpState, OpAction> for OpModel {
+    fn init(_m: OpModel, mut out: Vec<OpState>) {
+        out.push(OpState { op_committed: false, memory_count: 0, fp_mismatch_accepted: false })
+    }
+    fn actions(_m: OpModel, _s: OpState, mut out: Vec<OpAction>) {
+        out.push(.CommitNew)
+        out.push(.RetrySameFp)
+        out.push(.RetryDiffFp)
+    }
+    fn step(m: OpModel, s: OpState, a: OpAction) -> Option<OpState> {
+        match a {
+            .CommitNew => if !s.op_committed {
+                .Some(OpState { op_committed: true, memory_count: s.memory_count + 1, fp_mismatch_accepted: false })
+            } else { .None },
+            .RetrySameFp => if s.op_committed {
+                if m.dup_on_retry_bug && s.memory_count < 2 {
+                    .Some(OpState { op_committed: true, memory_count: s.memory_count + 1, fp_mismatch_accepted: false })
+                } else {
+                    .Some(s)
+                }
+            } else { .None },
+            .RetryDiffFp => if s.op_committed && m.dup_on_retry_bug {
+                .Some(OpState { op_committed: true, memory_count: s.memory_count, fp_mismatch_accepted: true })
+            } else { .None },
+        }
+    }
+    fn check(_m: OpModel, s: OpState, mut broken: Vec<verify.FailureId>) {
+        if s.memory_count > 1 {
+            broken.push(verify.FailureId.invariant("opid", .Custom("at_most_one_memory")))
+        }
+        if s.fp_mismatch_accepted {
+            broken.push(verify.FailureId.invariant("opid", .Custom("reject_fp_mismatch")))
+        }
+    }
+}
+
+test "MemoryLifecycle proved and mutant caught" {
+    let opts = verify.ExploreOptions { name: "MemoryLifecycle", max_states: .Some(500), max_depth: .Some(16), deadlock: false }
+    let _sp = verify.spec(LifecycleModel { allow_revive_bug: false }).explore(opts)
+    let mut_res = verify.spec(LifecycleModel { allow_revive_bug: true }).try_explore(opts)
+    verify.breaks("revive_redacted", mut_res.verdict, verify.BreakOptions {}).assert_caught()
+}
+
+test "ErasureOutbox proved and mutant caught" {
+    let opts = verify.ExploreOptions { name: "ErasureOutbox", max_states: .Some(500), max_depth: .Some(16), deadlock: false }
+    let _sp = verify.spec(ErasureModel { early_scrub_bug: false }).explore(opts)
+    let mut_res = verify.spec(ErasureModel { early_scrub_bug: true }).try_explore(opts)
+    verify.breaks("early_scrub", mut_res.verdict, verify.BreakOptions {}).assert_caught()
+}
+
+test "AuthorityFence proved and mutant caught" {
+    let opts = verify.ExploreOptions { name: "AuthorityFence", max_states: .Some(500), max_depth: .Some(16), deadlock: false }
+    let _sp = verify.spec(FenceModel { ignore_fence_bug: false }).explore(opts)
+    let mut_res = verify.spec(FenceModel { ignore_fence_bug: true }).try_explore(opts)
+    verify.breaks("stale_fence", mut_res.verdict, verify.BreakOptions {}).assert_caught()
+}
+
+test "OpIdIdempotency proved and mutant caught" {
+    let opts = verify.ExploreOptions { name: "OpIdIdempotency", max_states: .Some(500), max_depth: .Some(16), deadlock: false }
+    let _sp = verify.spec(OpModel { dup_on_retry_bug: false }).explore(opts)
+    let mut_res = verify.spec(OpModel { dup_on_retry_bug: true }).try_explore(opts)
+    verify.breaks("dup_on_retry", mut_res.verdict, verify.BreakOptions {}).assert_caught()
+}

@@ -1,0 +1,418 @@
+namespace relembra_cli
+
+priv fn db_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("RELEMBRA_HOME") {
+        .Some(h) => {
+            if h.is_empty() {
+                match std.sys.Env.var("HOME") {
+                    .Some(home) => "${home}/.relembra/relembra.db",
+                    .None => ".relembra/relembra.db",
+                }
+            } else {
+                "${h}/relembra.db"
+            }
+        },
+        .None => match std.sys.Env.var("HOME") {
+            .Some(home) => "${home}/.relembra/relembra.db",
+            .None => ".relembra/relembra.db",
+        },
+    }
+}
+
+priv fn resolve_scope() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("RELEMBRA_SCOPE") {
+        .Some(s) => if s.is_empty() { "default" } else { s },
+        .None => "default",
+    }
+}
+
+@overflow(wrap)
+priv fn make_id(seed_ms: i64, text: str) -> str {
+    let h: u64 = 14695981039346656037
+    let i: u64 = 0
+    while i < text.len() {
+        h = h ^ text.byte(i).to_u64()
+        h = h * 1099511628211
+        i = i + 1
+    }
+    "rb-${seed_ms}-${h}"
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${s}\n")?
+}
+
+@derive(std.Json)
+priv struct FindArgs {
+    query: str
+    limit: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct BriefArgs {
+    topic: str
+    budget_bytes: Option<i64> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct NoteArgs {
+    text: str
+    pinned: Option<bool> = .None
+    op_id: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SupersedeArgs {
+    memory_id: str
+    text: str
+    op_id: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct IdArgs {
+    memory_id: str
+}
+
+priv fn to_tool_result(r: store_sqlite3.StoreResult) -> mcp.Tool.Result {
+    if r.code == 0 {
+        mcp.Tool.Result.text(r.json.clone())
+    } else {
+        mcp.Tool.Result.error(r.json.clone())
+    }
+}
+
+priv fn handle_tool_call(path: str, scope: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { store_sqlite3.RbSqlite } fails { std.Malformed } {
+    if call.name == "wake" {
+        return to_tool_result(store_sqlite3.wake_memories(path, scope, 9500)?)
+    }
+    if call.name == "find" {
+        let a = mcp.Tool.Call.decode<FindArgs>(call) catch { e => return mcp.Tool.Result.error("invalid find args: ${e}") }
+        let lim = match a.limit { .Some(v) => v, .None => 10 }
+        return to_tool_result(store_sqlite3.find_memories(path, scope, a.query, lim)?)
+    }
+    if call.name == "brief" {
+        let a = mcp.Tool.Call.decode<BriefArgs>(call) catch { e => return mcp.Tool.Result.error("invalid brief args: ${e}") }
+        let budget = match a.budget_bytes { .Some(v) => v, .None => 9500 }
+        return to_tool_result(store_sqlite3.brief_memories(path, scope, a.topic, budget)?)
+    }
+    if call.name == "note" {
+        let a = mcp.Tool.Call.decode<NoteArgs>(call) catch { e => return mcp.Tool.Result.error("invalid note args: ${e}") }
+        if core.check_text(a.text) is .Some(rule) {
+            let rname = core.guard_rule_str(rule)
+            return mcp.Tool.Result.error("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")
+        }
+        let ts = store_sqlite3.now_epoch_ms()
+        let id = make_id(ts, a.text)
+        let oid = match a.op_id { .Some(v) => v, .None => "op-${id}" }
+        let pin = match a.pinned { .Some(true) => 1, _ => 0 }
+        return to_tool_result(store_sqlite3.note_memory(path, scope, a.text, id, oid, "uid-blood", "blood", "mcp", "local", "localhost", "agent", pin, ts)?)
+    }
+    if call.name == "supersede" {
+        let a = mcp.Tool.Call.decode<SupersedeArgs>(call) catch { e => return mcp.Tool.Result.error("invalid supersede args: ${e}") }
+        if core.check_text(a.text) is .Some(rule) {
+            let rname = core.guard_rule_str(rule)
+            return mcp.Tool.Result.error("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")
+        }
+        let ts = store_sqlite3.now_epoch_ms()
+        let nid = make_id(ts, a.text)
+        let oid = match a.op_id { .Some(v) => v, .None => "op-${nid}" }
+        return to_tool_result(store_sqlite3.supersede_memory(path, scope, a.memory_id, nid, a.text, oid, "uid-blood", "agent", ts)?)
+    }
+    if call.name == "retract" {
+        let a = mcp.Tool.Call.decode<IdArgs>(call) catch { e => return mcp.Tool.Result.error("invalid retract args: ${e}") }
+        return to_tool_result(store_sqlite3.retract_memory(path, scope, a.memory_id, "uid-blood", "agent")?)
+    }
+    if call.name == "zoom" {
+        let a = mcp.Tool.Call.decode<IdArgs>(call) catch { e => return mcp.Tool.Result.error("invalid zoom args: ${e}") }
+        return to_tool_result(store_sqlite3.zoom_memory(path, scope, a.memory_id, 1)?)
+    }
+    if call.name == "audit" {
+        return to_tool_result(store_sqlite3.audit_scope(path, scope)?)
+    }
+    if call.name == "instructions" {
+        return mcp.Tool.Result.text(core.AGENT_INSTRUCTIONS_TEXT.clone())
+    }
+    mcp.Tool.Result.error("unknown tool: ${call.name}")
+}
+
+priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for msg in session.take_outbound() {
+        std.sys.Stdio.write_out(msg.bytes.view_of())?
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+priv fn run_mcp_stdio(path: str, scope: str) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError, std.Malformed, mcp.Error } {
+    let session = relembra_mcp.new_session()?
+    let framer = relembra_mcp.new_framer()?
+    let chunk = std.bytes.Bytes.with_capacity(8192)
+    let line = std.bytes.Bytes.with_capacity(8192)
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 {
+            if framer.finish_into(mut line) is .Line {
+                match session.feed(line.view_of()) {
+                    .Some(.CallTool { call }) => {
+                        let cid = call.id
+                        let res = handle_tool_call(path, scope, call)?
+                        let _st = session.reply_tool(cid, res)
+                    },
+                    _ => {},
+                }
+                line.clear()
+                flush_outbound(mut session)?
+            }
+            break
+        }
+        let pos: u64 = 0
+        while pos < n {
+            let step = framer.feed(chunk.view_range(pos, n), mut line)
+            match step {
+                .Line { consumed } => {
+                    pos = pos + consumed
+                    match session.feed(line.view_of()) {
+                        .Some(.CallTool { call }) => {
+                            let cid = call.id
+                            let res = handle_tool_call(path, scope, call)?
+                            let _st = session.reply_tool(cid, res)
+                        },
+                        _ => {},
+                    }
+                    line.clear()
+                    flush_outbound(mut session)?
+                },
+                .TooLong { consumed } => {
+                    pos = pos + consumed
+                },
+                .NeedMore => {
+                    break
+                },
+            }
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, mcp.Error } {
+    provide { store_sqlite3.RbSqlite } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"expected init|note|find|brief|wake|recall|zoom|supersede|retract|redact|audit|instructions|hook|export|check|mcp|--eval-candidate|--bench-find\"}}")?
+            return
+        }
+        let cmd = args[0]
+
+        if cmd == "--eval-candidate" {
+            let _rc = store_sqlite3.eval_stdio_loop()
+            return
+        }
+        if cmd == "instructions" {
+            write_line(core.AGENT_INSTRUCTIONS_TEXT)?
+            return
+        }
+        let path = db_path()
+        let scope = resolve_scope()
+
+        if cmd == "mcp" {
+            run_mcp_stdio(path, scope)?
+            return
+        }
+
+        if cmd == "init" {
+            let r = store_sqlite3.init_store(path)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "check" {
+            let r = store_sqlite3.check_store(path)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "audit" {
+            let r = store_sqlite3.audit_scope(path, scope)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "export" {
+            let r = store_sqlite3.export_stdio(path, scope)?
+            if r.code != 0 {
+                std.sys.Stdio.eprintln(r.json)
+                store_sqlite3.exit_code(1)
+            }
+            return
+        }
+        if cmd == "hook" {
+            let r = store_sqlite3.wake_memories(path, scope, 9500)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "note" {
+            let text = ""
+            let custom_op_id: Option<str> = .None
+            let i: u64 = 1
+            while i < args.len() {
+                if args[i] == "--op-id" && i + 1 < args.len() {
+                    custom_op_id = .Some(args[i + 1].clone())
+                    i = i + 2
+                } else if text.is_empty() {
+                    text = args[i]
+                    i = i + 1
+                } else {
+                    i = i + 1
+                }
+            }
+            if text.is_empty() {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"note <text> [--op-id <id>]\"}}")?
+                return
+            }
+            if core.check_text(text) is .Some(rule) {
+                let rname = core.guard_rule_str(rule)
+                write_line("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")?
+                return
+            }
+            let ts = store_sqlite3.now_epoch_ms()
+            let id = make_id(ts, text)
+            let op_id = match custom_op_id { .Some(v) => v, .None => "op-${id}" }
+            let r = store_sqlite3.note_memory(path, scope, text, id, op_id, "uid-blood", "blood", "cli", "local", "localhost", "agent", 0, ts)?
+            write_line(r.json)?
+            if r.code != 0 { store_sqlite3.exit_code(1) }
+            return
+        }
+        if cmd == "supersede" {
+            let target = ""
+            let text = ""
+            let custom_op_id: Option<str> = .None
+            let trust = "owner"
+            let i: u64 = 1
+            while i < args.len() {
+                if args[i] == "--op-id" && i + 1 < args.len() {
+                    custom_op_id = .Some(args[i + 1].clone())
+                    i = i + 2
+                } else if args[i] == "--trust" && i + 1 < args.len() {
+                    trust = args[i + 1]
+                    i = i + 2
+                } else if target.is_empty() {
+                    target = args[i]
+                    i = i + 1
+                } else if text.is_empty() {
+                    text = args[i]
+                    i = i + 1
+                } else {
+                    i = i + 1
+                }
+            }
+            if target.is_empty() || text.is_empty() {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"supersede <id> <text> [--op-id <id>] [--trust <t>]\"}}")?
+                return
+            }
+            if core.check_text(text) is .Some(rule) {
+                let rname = core.guard_rule_str(rule)
+                write_line("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")?
+                return
+            }
+            let ts = store_sqlite3.now_epoch_ms()
+            let nid = make_id(ts, text)
+            let oid = match custom_op_id { .Some(v) => v, .None => "op-${nid}" }
+            let r = store_sqlite3.supersede_memory(path, scope, target, nid, text, oid, "uid-blood", trust, ts)?
+            write_line(r.json)?
+            if r.code != 0 { store_sqlite3.exit_code(1) }
+            return
+        }
+        if cmd == "find" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"find <query>\"}}")?
+                return
+            }
+            let r = store_sqlite3.find_memories(path, scope, args[1], 10)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "brief" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"brief <topic>\"}}")?
+                return
+            }
+            let r = store_sqlite3.brief_memories(path, scope, args[1], 9500)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "wake" {
+            let r = store_sqlite3.wake_memories(path, scope, 9500)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "recall" {
+            let r = store_sqlite3.recall_memories(path, scope, 20)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "zoom" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"zoom <id>\"}}")?
+                return
+            }
+            let r = store_sqlite3.zoom_memory(path, scope, args[1], 0)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "retract" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"retract <id> [--trust <t>]\"}}")?
+                return
+            }
+            let trust = "owner"
+            let i: u64 = 2
+            while i < args.len() {
+                if args[i] == "--trust" && i + 1 < args.len() {
+                    trust = args[i + 1]
+                    i = i + 2
+                } else {
+                    i = i + 1
+                }
+            }
+            let r = store_sqlite3.retract_memory(path, scope, args[1], "uid-blood", trust)?
+            write_line(r.json)?
+            if r.code != 0 { store_sqlite3.exit_code(1) }
+            return
+        }
+        if cmd == "redact" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"redact <id>\"}}")?
+                return
+            }
+            let r = store_sqlite3.redact_memory(path, scope, args[1], "uid-blood")?
+            write_line(r.json)?
+            if r.code != 0 { store_sqlite3.exit_code(1) }
+            return
+        }
+        if cmd == "--bench-find" {
+            if args.len() < 3 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"--bench-find <query> <runs>\"}}")?
+                return
+            }
+            let runs = std.num.parse_i64(args[2]) catch { _ => 50 }
+            let r = store_sqlite3.bench_find(path, scope, args[1], runs)?
+            write_line(r.json)?
+            return
+        }
+        if cmd == "--guard-check" {
+            if args.len() < 2 {
+                write_line("{\"ok\":false}")?
+                return
+            }
+            match core.check_text(args[1]) {
+                .None => write_line("{\"ok\":true,\"violation\":null}")?,
+                .Some(rule) => {
+                    let rname = core.guard_rule_str(rule)
+                    write_line("{\"ok\":true,\"violation\":\"${rname}\"}")?
+                },
+            }
+            return
+        }
+        write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"unknown command\"}}")?
+    }
+}
