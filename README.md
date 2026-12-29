@@ -52,6 +52,10 @@ bin/relembra check --json
   write. PostgreSQL manages WAL, dead tuples, backups and replicas. Redaction
   removes application-visible content and records pending erasures.
 
+`check` compares live rows with the search index, the totals for each scope
+and the list of erased IDs. It validates application data. PostgreSQL operators
+remain responsible for physical integrity checks and recovery.
+
 Run `python3 scripts/postgres-e2e.py` as a non-root user with `pg_config`
 and PostgreSQL server tools installed. The test creates and stops its own
 private, socket-only cluster, uses an ordinary database role for the CLI
@@ -137,9 +141,11 @@ bun scripts/diff-conformance.ts
 bash scripts/b0-cross-runtime-check.sh
 bun scripts/handoff-bot-e2e.ts
 bun scripts/b3-dropin-e2e.ts  # also needs the local agy, sim and sync launchers
+(cd bin && shasum -a 256 relembra > relembra.sha256)
 export RELEMBRA_BINARY="$PWD/bin/relembra" RELEMBRA_REQUIRE_BINARY=1
 preload="$PWD/scripts/native-version.test-preload.ts"
 cd ../relembra
+bun install --frozen-lockfile --ignore-scripts
 bun test ./test/cli
 bun test --preload "$preload" test/cli/mcp.test.ts test/cli/help.test.ts \
   -t 'revision field gating|server/discover answers|version prints the version'

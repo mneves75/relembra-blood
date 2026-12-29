@@ -1980,7 +1980,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         rc = rb_db_note_in_tx(db, session_scope, tx, mid, oid, pid, &prov, tr, j_bool(args, "pin", 0), now, NULL, 0, amid, sizeof(amid), &aat, &aseq, &rep);
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
             rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-            rb_write_cli_err(err_buf, err_cap, rc != RB_OK ? rc : RB_ERR_SQLITE, rb_rc_to_code(rc != RB_OK ? rc : RB_ERR_SQLITE), NULL, "note failed");
+            rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "note failed");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
         rb_db_close(db);
@@ -2024,7 +2024,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         rc = rb_db_supersede_in_tx(db, session_scope, tid, nid, tx, oid, pid, &prov, tr, "agent", j_bool(args, "pin", 0), now, amid, sizeof(amid), &aat, &aseq, &rep);
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
             rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-            int er = rc != RB_OK ? rc : RB_ERR_SQLITE;
+            int er = rc;
             int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
             const char *ec = (er == RB_ERR_SECURITY) ? "provenance" : rb_rc_to_code(er);
             const char *erl = (er == RB_ERR_SECURITY) ? "trust:above-ceiling" : NULL;
@@ -2053,7 +2053,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         rc = rb_db_retract_in_tx(db, session_scope, mid, pid, "agent");
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
             rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-            int er = rc != RB_OK ? rc : RB_ERR_SQLITE;
+            int er = rc;
             int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
             const char *ec = (er == RB_ERR_SECURITY) ? "provenance" : rb_rc_to_code(er);
             const char *erl = (er == RB_ERR_SECURITY) ? "trust:above-ceiling" : NULL;
@@ -2144,15 +2144,17 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         if ((is_find || is_brief) && rendered.len > 0 && carrier_id && carrier_id[0]) {
             if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
                 rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store-busy\"}"); return RB_OK;
+                rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
+                mcp_err_from_json(id, err_buf, modern); return RB_OK;
             }
             int hit_red = 0;
             int erc = rb_record_exposures_in_tx(db, carrier_id, "mcp", &rendered, rb_now_epoch_ms(), &hit_red);
-            if (erc != RB_OK || hit_red || rb_db_exec(db, "COMMIT") != SQLITE_OK) {
+            if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
                 rb_db_exec(db, "ROLLBACK");
                 rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
                 if (hit_red) { mcp_emit_refusal(id, "redacted", modern); return RB_OK; }
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}"); return RB_OK;
+                rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
+                mcp_err_from_json(id, err_buf, modern); return RB_OK;
             }
         }
         rb_db_close(db);

@@ -1380,7 +1380,9 @@ int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
 static int check_existing_op(RbDb *db, const char *pid, const char *op_id, const char *expected_fp,
                              char *out_mem_id, size_t out_mem_cap, int64_t *out_at, int64_t *out_seq) {
     RbStmt *s = NULL;
-    if (rb_prepare(db, "SELECT fingerprint, memory_id, at, seq FROM ops WHERE principal_id = ? AND op_id = ?", &s) != SQLITE_OK) return RB_ERR_SQLITE;
+    if (rb_prepare(db, "SELECT fingerprint, memory_id, at, seq,"
+                       " EXISTS(SELECT 1 FROM memories m WHERE m.id = ops.memory_id)"
+                       " FROM ops WHERE principal_id = ? AND op_id = ?", &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, pid);
     rb_bind_text(s, 2, op_id);
     int step = rb_step(s);
@@ -1390,6 +1392,7 @@ static int check_existing_op(RbDb *db, const char *pid, const char *op_id, const
     const char *mid = rb_text(s, 1);
     int64_t at = rb_int(s, 2), seq = rb_int(s, 3);
     if (!fp || strcmp(fp, expected_fp) != 0) { rb_finalize(s); return RB_ERR_CONFLICT; }
+    if (!rb_int(s, 4)) { rb_finalize(s); return RB_ERR_INTEGRITY; }
     if (out_mem_id && out_mem_cap > 0 && mid) snprintf(out_mem_id, out_mem_cap, "%s", mid);
     if (out_at) *out_at = at;
     if (out_seq) *out_seq = seq;
@@ -2172,17 +2175,18 @@ int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_s
     }
 
     if (carrier_id && carrier_id[0] && needs_exposure_write(db, carrier_id, out_ids)) {
-        if (rb_db_begin(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
+        int rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
+        if (rc != RB_OK) {
             rb_sb_free(out_text);
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "could not record exposure");
+            return (int)rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
         }
         int hit_red = 0;
         int erc = rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red);
-        if (erc != RB_OK || hit_red || rb_db_exec(db, "COMMIT") != SQLITE_OK) {
+        if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
             rb_db_exec(db, "ROLLBACK");
             rb_sb_free(out_text);
             if (hit_red) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
-            return (int)rb_write_cli_err(err_buf, err_cap, erc != RB_OK ? erc : RB_ERR_SQLITE, "store", NULL, "failed to record exposure");
+            return (int)rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
         }
     }
     return RB_OK;
@@ -2369,6 +2373,34 @@ int64_t rb_sqlite_cli_init(const char *path, const char *scope, int64_t json_mod
     return RB_OK;
 }
 
+/* Capture the result under the same writer lock as the mutation. A lost
+   connection after COMMIT must never turn a missing body into invalid JSON. */
+static int finish_memory_write(RbDb *db, int rc, const char *id, int json_mode,
+                               char *err, size_t cap, const char *failure) {
+    SBuf out; rb_sb_init(&out);
+    if (rc == RB_OK && json_mode) {
+        int found = 0;
+        rb_sb_puts(&out, "{\"memory\":");
+        rb_append_memory_json(db, id, &out, &found);
+        rb_sb_putc(&out, '}');
+        if (!found) rc = RB_ERR_INTEGRITY;
+        if (out.oom) rc = RB_ERR_IO;
+    }
+    rc = rb_db_commit(db, rc);
+    if (rc != RB_OK) rb_db_exec(db, "ROLLBACK");
+    rb_db_close(db);
+    if (rc == RB_OK) {
+        if (json_mode) emit_json_ok_raw(out.data, out.len);
+        else emit_plain_line(id, strlen(id));
+    } else if (rc == RB_ERR_SECURITY) {
+        rc = rb_write_cli_err(err, cap, RB_ERR_PROVENANCE, "provenance", "trust:above-ceiling", failure);
+    } else if (!err[0]) {
+        rb_write_cli_err(err, cap, rc, rb_rc_to_code(rc), NULL, failure);
+    }
+    rb_sb_free(&out);
+    return rc;
+}
+
 int64_t rb_sqlite_cli_note(const char *path, const char *scope, const char *text, int64_t pinned,
                            const char *agent, const char *harness, const char *model,
                            const char *host, const char *source, const char *trust,
@@ -2408,20 +2440,7 @@ int64_t rb_sqlite_cli_note(const char *path, const char *scope, const char *text
     char id[37], actual_id[260]; rb_gen_uuid_v4(id);
     int64_t now = rb_now_epoch_ms(), aat = now, aseq = 0; int rep = 0;
     rc = rb_db_note_in_tx(db, scope, text, id, oid, pid, &prov, tr, pinned ? 1 : 0, now, NULL, 0, actual_id, sizeof(actual_id), &aat, &aseq, &rep);
-    if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-        rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-        return rb_write_cli_err(err_buf, err_cap, rc != RB_OK ? rc : RB_ERR_SQLITE, rb_rc_to_code(rc != RB_OK ? rc : RB_ERR_SQLITE), NULL, "note failed");
-    }
-    if (json_mode) {
-        SBuf out; rb_sb_init(&out); int found = 0;
-        rb_sb_puts(&out, "{\"memory\":"); rb_append_memory_json(db, actual_id, &out, &found);
-        rb_sb_putc(&out, '}');
-        emit_json_ok_raw(out.data, out.len); rb_sb_free(&out);
-    } else {
-        emit_plain_line(actual_id, strlen(actual_id));
-    }
-    rb_db_close(db);
-    return RB_OK;
+    return finish_memory_write(db, rc, actual_id, json_mode, err_buf, err_cap, "note failed");
 }
 
 int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
@@ -2836,7 +2855,7 @@ int64_t rb_sqlite_cli_retract(const char *path, const char *scope, const char *m
     rc = rb_db_retract_in_tx(db, scope, memory_id, pid, ctrust);
     if ((rc = rb_db_commit(db, rc)) != RB_OK) {
         rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-        int er = rc != RB_OK ? rc : RB_ERR_SQLITE;
+        int er = rc;
         int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
         return rb_write_cli_err(err_buf, err_cap, wrc, er == RB_ERR_SECURITY ? "provenance" : rb_rc_to_code(er),
                                 er == RB_ERR_SECURITY ? "trust:above-ceiling" : NULL, "retract failed");
@@ -2860,7 +2879,7 @@ int64_t rb_sqlite_cli_redact(const char *path, const char *scope, const char *me
     rc = rb_db_redact_in_tx(db, scope, memory_id, pid, ctrust, "request", &red, &der, &rseq);
     if ((rc = rb_db_commit(db, rc)) != RB_OK) {
         rb_db_exec(db, "ROLLBACK"); rb_db_close(db); rb_id_list_free(&red); rb_id_list_free(&der);
-        return rb_write_cli_err(err_buf, err_cap, rc != RB_OK ? rc : RB_ERR_SQLITE, rb_rc_to_code(rc != RB_OK ? rc : RB_ERR_SQLITE), NULL, "redact failed");
+        return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "redact failed");
     }
     int sw = 0;
     int src = rb_db_after_erase(db, path, &sw);
@@ -2919,17 +2938,7 @@ int64_t rb_sqlite_cli_supersede(const char *path, const char *scope, const char 
     char pid[64]; snprintf(pid, sizeof(pid), "uid-%lu", (unsigned long)getuid());
     char nid[37], amid[260]; rb_gen_uuid_v4(nid); int64_t now = rb_now_epoch_ms(), aat = now, aseq = 0; int rep = 0;
     rc = rb_db_supersede_in_tx(db, scope, target_id, nid, text, oid, pid, &prov, tr, ctrust, pinned ? 1 : 0, now, amid, sizeof(amid), &aat, &aseq, &rep);
-    if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-        rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-        int er = rc != RB_OK ? rc : RB_ERR_SQLITE;
-        int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
-        return rb_write_cli_err(err_buf, err_cap, wrc, er == RB_ERR_SECURITY ? "provenance" : rb_rc_to_code(er),
-                                er == RB_ERR_SECURITY ? "trust:above-ceiling" : NULL, "supersede failed");
-    }
-    if (json_mode) { SBuf out; rb_sb_init(&out); int f = 0; rb_sb_puts(&out, "{\"memory\":"); rb_append_memory_json(db, amid, &out, &f); rb_sb_putc(&out, '}'); emit_json_ok_raw(out.data, out.len); rb_sb_free(&out); }
-    else emit_plain_line(amid, strlen(amid));
-    rb_db_close(db);
-    return RB_OK;
+    return finish_memory_write(db, rc, amid, json_mode, err_buf, err_cap, "supersede failed");
 }
 
 int64_t rb_sqlite_cli_pending(const char *path, const char *scope, int64_t limit, int64_t json_mode, char *err_buf, size_t err_cap) {
@@ -3035,15 +3044,7 @@ int64_t rb_sqlite_cli_summarize(const char *path, const char *scope, const char 
     char id[37], amid[260]; rb_gen_uuid_v4(id); int64_t now = rb_now_epoch_ms(), aat = now, aseq = 0; int rep = 0;
     rc = rb_db_summarize_in_tx(db, scope, text, srs, ni, id, oid, pid, &prov, trust && trust[0] ? trust : NULL, now, amid, sizeof(amid), &aat, &aseq, &rep, err_buf, err_cap);
     free(srs);
-    if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-        rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
-        if (!err_buf[0]) return rb_write_cli_err(err_buf, err_cap, rc != RB_OK ? rc : RB_ERR_SQLITE, rb_rc_to_code(rc != RB_OK ? rc : RB_ERR_SQLITE), NULL, "summarize failed");
-        return rc != RB_OK ? rc : RB_ERR_SQLITE;
-    }
-    if (json_mode) { SBuf out; rb_sb_init(&out); int f = 0; rb_sb_puts(&out, "{\"memory\":"); rb_append_memory_json(db, amid, &out, &f); rb_sb_putc(&out, '}'); emit_json_ok_raw(out.data, out.len); rb_sb_free(&out); }
-    else emit_plain_line(amid, strlen(amid));
-    rb_db_close(db);
-    return RB_OK;
+    return finish_memory_write(db, rc, amid, json_mode, err_buf, err_cap, "summarize failed");
 }
 
 int64_t rb_sqlite_cli_sweep(const char *path, const char *scope, int64_t max_age_days, int64_t json_mode, char *err_buf, size_t err_cap) {
@@ -3446,17 +3447,17 @@ int64_t rb_sqlite_cli_hook(const char *path, const char *cwd, const char *sessio
                 rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
                 return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", r, m ? m : "could not reopen store to record hook exposure");
             }
-            if (rb_db_begin(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
+            if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
                 rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "store busy recording hook exposure");
+                return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record hook exposure");
             }
             int hr = 0;
             int erc = rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr);
-            if (erc != RB_OK || hr || rb_db_exec(db, "COMMIT") != SQLITE_OK) {
+            if (hr || (erc = rb_db_commit(db, erc)) != RB_OK) {
                 rb_db_exec(db, "ROLLBACK");
                 rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : RB_ERR_SQLITE,
-                                        hr ? "redacted" : "store", NULL, "failed to commit hook exposure");
+                return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : erc,
+                                        hr ? "redacted" : rb_rc_to_code(erc), NULL, "failed to commit hook exposure");
             }
             rb_db_close(db);
         } else {

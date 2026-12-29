@@ -62,6 +62,13 @@ def exercise(root):
         def schema(name):
             return {"RELEMBRA_POSTGRES_SCHEMA": name}
 
+        # A URL alone must never enable the network backend.
+        default_env = {k: v for k, v in env.items() if k != "RELEMBRA_BACKEND"}
+        default_env["RELEMBRA_HOME"] = str(root / "default")
+        out = subprocess.check_output([BINARY, "init", "--json"], cwd=root, env=default_env, text=True)
+        assert json.loads(out)["data"]["store"] == str(root / "default/relembra.db")
+        assert sql("SELECT count(*) FROM pg_namespace WHERE nspname='relembra'") == "0"
+
         cli("init", settings={"RELEMBRA_BACKEND": "pg_typo"}, error="invalid-argument")
         cli("init", settings={"RELEMBRA_POSTGRES_URL": ""}, error="invalid-argument")
         for name in ["", "pg_temp", "x.y", '"quoted"', "test-" + "s"*64]:
@@ -80,6 +87,11 @@ def exercise(root):
         assert sql("SELECT max(version) FROM relembra.schema_version") == "4"
         assert cli("init")["created"] is False
         assert cli("doctor")["store"]["schemaVersion"] == 4
+        assert cli("init", settings=schema("broken_ops"))["created"]
+        cli("note", "Original", "--op-id", "op", settings=schema("broken_ops"))
+        sql("UPDATE broken_ops.ops SET memory_id='unavailable' WHERE op_id='op'")
+        cli("note", "Original", "--op-id", "op", settings=schema("broken_ops"), error="integrity")
+        assert sql("SELECT count(*) FROM broken_ops.events") == "1"
         print("PASS explicit selection, no fallback, sanitized errors, schema 4")
         first = cli("note", "Café em Recife", "--op-id", "native-01")
         mid = first["memory"]["id"]
@@ -199,8 +211,15 @@ def exercise(root):
         cli("note", "rollback check", settings=schema("multi"), error="store")
         assert sql("SELECT count(*) FROM multi.events") == "5"
         assert not cli("find", "rollback", settings=schema("multi"))["results"]
+        sql("ALTER TABLE multi.term_docs DROP CONSTRAINT forced")
         sql("ALTER TABLE multi.term_scopes RENAME TO unavailable")
         failed_read = run("find", "Shared", "--json", settings=schema("multi"))
+        cli("check", settings=schema("multi"), error="store")
+        sql("ALTER TABLE multi.unavailable RENAME TO term_scopes")
+        sql("UPDATE multi.term_scopes SET memories=memories+1")
+        cli("check", settings=schema("multi"), error="integrity")
+        sql("UPDATE multi.term_scopes SET memories=memories-1; UPDATE multi.term_docs SET scope='wrong'")
+        cli("check", settings=schema("multi"), error="integrity")
         history = [json.loads(row) for row in export.read_text().splitlines()[:2]]
         event = history[1]
         event["revision"]["number"] = 9007199254740991

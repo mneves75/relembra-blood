@@ -93,13 +93,16 @@ const char *rb_pg_message(int rc) {
 /* Server diagnostics can contain row values and connection details. */
 static void discard_notice(void *arg, const char *text) { (void)arg; (void)text; }
 
-static PGresult *checked(RbDb *db, PGresult *r) {
+static PGresult *checked(RbDb *db, PGresult *r, int commit) {
     Libpq *pq = &db->pg->pq;
     int status = r ? pq->resultStatus(r) : -1;
     if (status == 1 || status == 2) return r; /* PGRES_COMMAND_OK, PGRES_TUPLES_OK */
     const char *state = r ? pq->resultErrorField(r, 'C') : NULL;
     if (!db->error) {
-        if (state && (!strcmp(state, "55P03") || !strcmp(state, "40P01") || !strcmp(state, "40001")))
+        if (commit && (!state || !strncmp(state, "08", 2) || !strcmp(state, "40003") ||
+                       !strcmp(state, "57P01") || !strcmp(state, "57P02") || !strcmp(state, "57P03")))
+            db->error = RB_ERR_COMMIT_UNKNOWN;
+        else if (state && (!strcmp(state, "55P03") || !strcmp(state, "40P01") || !strcmp(state, "40001")))
             db->error = RB_ERR_BUSY;
         else db->error = RB_ERR_SQLITE;
     }
@@ -110,7 +113,7 @@ static PGresult *checked(RbDb *db, PGresult *r) {
 PGresult *rb_pg_query(RbDb *db, const char *sql, int count, const char *const *params) {
     if (db->error) return NULL;
     RbPg *pg = db->pg;
-    return checked(db, pg->pq.execParams(pg->conn, sql, count, NULL, params, NULL, NULL, 0));
+    return checked(db, pg->pq.execParams(pg->conn, sql, count, NULL, params, NULL, NULL, 0), 0);
 }
 
 void rb_pg_clear(RbDb *db, PGresult *r) { db->pg->pq.clear(r); }
@@ -124,7 +127,7 @@ int rb_pg_exec(RbDb *db, const char *sql) {
     RbPg *pg = db->pg;
     int commit = !strcmp(sql, "COMMIT");
     if (db->error && strcmp(sql, "ROLLBACK")) return SQLITE_ERROR;
-    PGresult *r = checked(db, pg->pq.exec(pg->conn, sql));
+    PGresult *r = checked(db, pg->pq.exec(pg->conn, sql), commit);
     if (!r) {
         if (commit && pg->pq.status(pg->conn) != 0) db->error = RB_ERR_COMMIT_UNKNOWN;
         return SQLITE_ERROR;
@@ -174,15 +177,22 @@ int rb_pg_check(RbDb *db) {
     int64_t valid = 0;
     int rc = scalar(db, "SELECT (EXISTS (SELECT FROM store_lock WHERE id=1) AND NOT EXISTS ("
         "SELECT FROM memories m FULL JOIN term_docs d USING(position)"
-        " WHERE (m.status='live') IS DISTINCT FROM (d.position IS NOT NULL) AND "
-        "(m.status='live' OR d.position IS NOT NULL)) AND NOT EXISTS ("
+        " WHERE (m.status='live') IS DISTINCT FROM (d.position IS NOT NULL)"
+        " OR d.memory_id<>m.id OR d.scope<>m.scope OR d.seq<>m.seq"
+        " OR m.revision_number NOT BETWEEN 1 AND 9007199254740991) AND NOT EXISTS ("
+        "SELECT FROM term_scopes s FULL JOIN (SELECT scope, count(*) AS memories,"
+        " sum(length_all) AS length_all, sum(length_kept) AS length_kept FROM term_docs GROUP BY scope) d"
+        " USING(scope) WHERE (s.memories,s.length_all,s.length_kept)"
+        " IS DISTINCT FROM (d.memories,d.length_all,d.length_kept)) AND NOT EXISTS ("
+        "SELECT FROM term_postings p LEFT JOIN term_docs d USING(position,scope)"
+        " WHERE d.position IS NULL) AND NOT EXISTS ("
         "SELECT FROM memories m JOIN tombstones t USING(id)))::int", NULL, &valid);
     return rc ? rc : valid ? RB_OK : RB_ERR_INTEGRITY;
 }
 
 /* No queries against user relations until ownership of the namespace and its
    relations has been checked. Never treat a view as the version table. */
-static int inspect_schema(RbDb *db, int *version, int locked) {
+static int schema_meta(RbDb *db, int *exists) {
     int64_t meta = 0;
     int rc = scalar(db,
         "SELECT coalesce((SELECT CASE WHEN NOT pg_has_role(current_user,n.nspowner,'MEMBER')"
@@ -194,11 +204,27 @@ static int inspect_schema(RbDb *db, int *version, int locked) {
         " ELSE 0 END FROM pg_namespace n WHERE n.nspname=$1),0)", db->pg->schema, &meta);
     if (rc) return rc;
     if (meta < 0) return RB_ERR_PG_OWNER;
+    *exists = meta != 0;
+    return RB_OK;
+}
+
+static int inspect_schema(RbDb *db, int *version, int locked) {
     *version = 0;
-    if (!meta) return RB_OK;
-    if (locked && rb_pg_exec(db, "LOCK TABLE schema_version IN ACCESS SHARE MODE")) return db->error;
+    int exists = 0;
+    int rc = schema_meta(db, &exists);
+    if (rc || !exists) return rc;
+    /* Only validated, quoted identifiers enter SQL. Stay on the catalog-only
+       search path until the namespace and version table have been checked. */
+    char sql[160];
+    if (locked) {
+        snprintf(sql, sizeof(sql), "LOCK TABLE \"%s\".schema_version IN ACCESS SHARE MODE", db->pg->schema);
+        if (rb_pg_exec(db, sql)) return db->error;
+        rc = schema_meta(db, &exists);
+        if (rc || !exists) return rc ? rc : RB_ERR_INTEGRITY;
+    }
     int64_t v = 0;
-    rc = scalar(db, "SELECT coalesce(max(version),0) FROM schema_version", NULL, &v);
+    snprintf(sql, sizeof(sql), "SELECT coalesce(max(version),0) FROM \"%s\".schema_version", db->pg->schema);
+    rc = scalar(db, sql, NULL, &v);
     if (rc) return rc;
     if (v > PG_STORE_VERSION) return RB_ERR_SCHEMA_NEW;
     if (v < 0) return RB_ERR_INTEGRITY;
@@ -225,13 +251,15 @@ static int ddl(RbDb *db, const char *sql) {
 static int migrate(RbDb *db, int init, int diagnostic) {
     int v = 0;
     int rc = inspect_schema(db, &v, 0);
-    if (rc || v == PG_STORE_VERSION) return rc;
+    if (rc) return rc;
+    if (v == PG_STORE_VERSION) return ddl(db, "SET search_path = pg_catalog, %s, pg_temp");
     if (v == 0 && !init) return RB_ERR_NO_STORE;
     if (diagnostic) return RB_ERR_INTEGRITY;
     if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || advisory(db, "migrate") ||
         rb_pg_exec(db, "LOCK TABLE pg_catalog.pg_namespace IN ACCESS SHARE MODE")) return db->error;
     if ((rc = ddl(db, "CREATE SCHEMA IF NOT EXISTS %s"))) return rc;
     if ((rc = inspect_schema(db, &v, 1))) return rc;
+    if ((rc = ddl(db, "SET search_path = pg_catalog, %s, pg_temp"))) return rc;
     db->created = v == 0;
     if (v && lock_store(db)) return db->error;
     if ((rc = ddl(db, "CREATE TABLE IF NOT EXISTS %s.schema_version (version integer PRIMARY KEY, applied_at bigint NOT NULL)"))) return rc;
@@ -260,8 +288,7 @@ int rb_pg_open(RbDb *db, int init, int diagnostic) {
     rc = RB_ERR_PG_CONNECT;
     if (!pg->conn || pg->pq.status(pg->conn) != 0) goto failed;
     pg->pq.setNoticeProcessor(pg->conn, discard_notice, NULL);
-    rc = ddl(db, "SET search_path = pg_catalog, %s, pg_temp");
-    if (!rc) rc = migrate(db, init, diagnostic);
+    rc = migrate(db, init, diagnostic);
     if (!rc) return RB_OK;
 failed:
     rb_pg_close(pg);
