@@ -2,15 +2,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { findGuardViolation } from "../../relembra/src/guard.js";
-import { rank } from "../../relembra/src/ranking.js";
-import { createRelembra } from "../../relembra/src/relembra.js";
-import { renderMemory } from "../../relembra/src/render.js";
-import { openSqliteStore } from "../../relembra/src/sqlite/index.js";
+import { findGuardViolation } from "/Users/mneves/dev/relembra-hq/relembra/src/guard.js";
+import { rank } from "/Users/mneves/dev/relembra-hq/relembra/src/ranking.js";
+import { createRelembra } from "/Users/mneves/dev/relembra-hq/relembra/src/relembra.js";
+import { renderMemory } from "/Users/mneves/dev/relembra-hq/relembra/src/render.js";
+import { openSqliteStore } from "/Users/mneves/dev/relembra-hq/relembra/src/sqlite/index.js";
 
 const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
-const tsBin = resolve(root, "..", "relembra", "bin", "relembra");
+const tsBin = process.env.TS_BIN ?? "/Users/mneves/.local/bin/relembra";
 const dir = mkdtempSync(join(tmpdir(), "rb-diff-"));
 
 try {
@@ -53,12 +53,9 @@ try {
     "Never disable foreign_keys or secure_delete in SQLite",
     "O cache guarda resultados por cinco minutos em memória",
   ];
-  const ids: string[] = [];
   for (const text of corpus) {
     const res = spawnSync(tsBin, ["note", text, "--json"], { env, encoding: "utf8" });
-    if (res.status !== 0) throw new Error(`ts note failed: ${res.stdout}`);
-    const m = JSON.parse(res.stdout).data.memory;
-    ids.push(m.id);
+    if (res.status !== 0) throw new Error(`ts note failed: ${res.stdout} ${res.stderr}`);
   }
 
   const queries = [
@@ -72,31 +69,35 @@ try {
   let queryChecks = 0;
   for (const q of queries) {
     const tsOut = spawnSync(tsBin, ["find", q, "--json"], { env, encoding: "utf8" });
-    const bloodOut = spawnSync(bloodBin, ["find", q], { env, encoding: "utf8" });
-    if (tsOut.status !== 0 || bloodOut.status !== 0) {
-      throw new Error(`find failed for ${q}: ts=${tsOut.status} blood=${bloodOut.status}`);
+    const tsPlain = spawnSync(tsBin, ["find", q], { env, encoding: "utf8" });
+    const bloodOut = spawnSync(bloodBin, ["find", q, "--json"], { env, encoding: "utf8" });
+    const bloodPlain = spawnSync(bloodBin, ["find", q], { env, encoding: "utf8" });
+    if (tsOut.status !== 0 || tsPlain.status !== 0 || bloodOut.status !== 0 || bloodPlain.status !== 0) {
+      throw new Error(`find failed for ${q}: ts=${tsOut.status} blood=${bloodOut.status} err=${bloodOut.stderr}`);
     }
     const tsJson = JSON.parse(tsOut.stdout);
     const bloodJson = JSON.parse(bloodOut.stdout);
     const tsHits = (tsJson.data.results ?? []) as { memory: Parameters<typeof renderMemory>[0] }[];
-    const tsRendered =
-      tsHits.length === 0
-        ? "<find>\n</find>"
-        : `<find>\n${tsHits.map((h) => renderMemory(h.memory)).join("\n")}\n</find>`;
-    if (tsRendered !== bloodJson.data.text) {
-      throw new Error(`rendering mismatch for query ${JSON.stringify(q)}:\nTS:\n${tsRendered}\nBLOOD:\n${bloodJson.data.text}`);
+    const tsRendered = tsPlain.stdout.trimEnd().split("\nnotice:")[0]!.replace(/^notice:.*$/, "");
+    const bloodText = bloodPlain.stdout.trimEnd().split("\nnotice:")[0]!.replace(/^notice:.*$/, "");
+    if (tsRendered !== bloodText) {
+      throw new Error(`rendering mismatch for query ${JSON.stringify(q)}:\nTS:\n${tsRendered}\nBLOOD:\n${bloodText}`);
+    }
+    const bHits = (bloodJson.data.results ?? []) as { memory: { id: string } }[];
+    if (JSON.stringify(tsHits.map((h) => h.memory.id)) !== JSON.stringify(bHits.map((h) => h.memory.id))) {
+      throw new Error(`hit id order mismatch for ${q}`);
     }
     queryChecks++;
   }
 
   // 3. Verify wake byte-parity on same Schema 6 store
   const tsWake = JSON.parse(spawnSync(tsBin, ["wake", "--json"], { env, encoding: "utf8" }).stdout).data.text;
-  const bloodWake = JSON.parse(spawnSync(bloodBin, ["wake"], { env, encoding: "utf8" }).stdout).data.text;
+  const bloodWake = JSON.parse(spawnSync(bloodBin, ["wake", "--json"], { env, encoding: "utf8" }).stdout).data.text;
   if (tsWake !== bloodWake) {
     throw new Error(`wake mismatch:\nTS:\n${tsWake}\nBLOOD:\n${bloodWake}`);
   }
 
-  // 4. Verify JSONL export header & line-by-line parity (both emit header + event lines).
+  // 4. Verify JSONL export header & line-by-line parity
   const tsExpRaw = spawnSync(tsBin, ["export"], { env, encoding: "utf8" }).stdout.trim().split("\n");
   const bloodExpRaw = spawnSync(bloodBin, ["export"], { env, encoding: "utf8" }).stdout.trim().split("\n");
   const tsHdr = JSON.parse(tsExpRaw[0] as string);
@@ -123,11 +124,11 @@ try {
   }
 
   // 5. Blood export -> real TS relembra import (including mixed TS + Blood events)
-  const bNote = spawnSync(bloodBin, ["note", "BloodWrittenExport canary_export_331"], {
+  const bNote = spawnSync(bloodBin, ["note", "BloodWrittenExport canary_export_331", "--json"], {
     env,
     encoding: "utf8",
   });
-  if (bNote.status !== 0) throw new Error(`blood note for export failed: ${bNote.stdout}`);
+  if (bNote.status !== 0) throw new Error(`blood note for export failed: ${bNote.stdout} ${bNote.stderr}`);
   const expProc = spawnSync(bloodBin, ["export"], { env, encoding: "utf8" });
   if (expProc.status !== 0) throw new Error(`blood export failed: ${expProc.stderr}`);
   const expLines = expProc.stdout.trim().split("\n");
@@ -151,36 +152,23 @@ try {
     RELEMBRA_SCOPE: scope,
     RELEMBRA_GLOBAL_SCOPE: "",
   };
-  const initImp = spawnSync(tsBin, ["init"], { env: importEnv, encoding: "utf8" });
-  if (initImp.status !== 0) {
-    throw new Error(`ts init importDir failed (${initImp.status}): ${initImp.stdout} ${initImp.stderr}`);
+  if (spawnSync(tsBin, ["init"], { env: importEnv }).status !== 0) {
+    throw new Error("ts init importDir failed");
   }
-  const impProc = spawnSync(tsBin, ["import", expPath, "--json"], {
-    env: importEnv,
-    encoding: "utf8",
-  });
+  const impProc = spawnSync(tsBin, ["import", expPath, "--json"], { env: importEnv, encoding: "utf8" });
   if (impProc.status !== 0) {
     throw new Error(`ts import of Blood export failed (${impProc.status}): ${impProc.stdout} ${impProc.stderr}`);
   }
-  const impFindBlood = spawnSync(tsBin, ["find", "canary_export_331", "--json"], {
-    env: importEnv,
-    encoding: "utf8",
-  });
-  const impFindTs = spawnSync(tsBin, ["find", "configuracoes producao", "--json"], {
-    env: importEnv,
-    encoding: "utf8",
-  });
-  if (
-    !impFindBlood.stdout.includes("canary_export_331") ||
-    !impFindTs.stdout.includes("Configurações de produção")
-  ) {
+  const impFindBlood = spawnSync(tsBin, ["find", "canary_export_331", "--json"], { env: importEnv, encoding: "utf8" });
+  const impFindTs = spawnSync(tsBin, ["find", "configuracoes producao", "--json"], { env: importEnv, encoding: "utf8" });
+  if (!impFindBlood.stdout.includes("canary_export_331") || !impFindTs.stdout.includes("Configurações de produção")) {
     throw new Error(`TS import did not index Blood-exported memories:\n${impFindBlood.stdout}\n${impFindTs.stdout}`);
   }
 
-  // 6. Real MCP stdio E2E + H-R3 security checks (retracted zoom & owner-trust retract/supersede)
+  // 6. Dual-era MCP stdio E2E (10 CLI_TOOL_MANIFEST tools + security checks)
   const mcpDir = join(dir, "mcp-store");
   mkdirSync(mcpDir, { recursive: true, mode: 0o700 });
-  const mcpEnv = { ...process.env, RELEMBRA_HOME: mcpDir, RELEMBRA_SCOPE: scope };
+  const mcpEnv = { ...process.env, RELEMBRA_HOME: mcpDir, RELEMBRA_SCOPE: scope, RELEMBRA_GLOBAL_SCOPE: "" };
   if (spawnSync(bloodBin, ["init"], { env: mcpEnv }).status !== 0) {
     throw new Error("blood init mcpDir failed");
   }
@@ -204,124 +192,185 @@ try {
   await ownerStore.close();
   const ownerId = ownerNote.id;
 
-  const mcpSetupInput = [
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2026-07-28", capabilities: {}, clientInfo: { name: "e2e", version: "1.0" } },
-    }),
-    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
-    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: { name: "note", arguments: { text: "MCP live dispatch test sentinel_mcp_771", opId: "mcp-op-1" } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 4,
-      method: "tools/call",
-      params: { name: "find", arguments: { query: "sentinel_mcp_771" } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 5,
-      method: "tools/call",
-      params: { name: "note", arguments: { text: "bad\nmultiline" } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 6,
-      method: "tools/call",
-      params: { name: "retract", arguments: { memoryId: ownerId } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 7,
-      method: "tools/call",
-      params: { name: "supersede", arguments: { memoryId: ownerId, text: "Agent override attempt" } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 8,
-      method: "tools/call",
-      params: { name: "zoom", arguments: { memoryId: ownerId } },
-    }),
-  ].join("\n") + "\n";
-  const mcpProc = spawnSync(bloodBin, ["mcp"], { input: mcpSetupInput, env: mcpEnv, encoding: "utf8" });
-  if (mcpProc.status !== 0) {
-    throw new Error(`blood mcp failed (${mcpProc.status}): ${mcpProc.stderr}`);
+  const expectedTools = [
+    "note",
+    "find",
+    "brief",
+    "wake",
+    "retract",
+    "supersede",
+    "handoff_save",
+    "handoff_resume",
+    "handoff_take",
+    "handoff_done",
+  ];
+  const modernMeta = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+  };
+
+  // 6a. Modern 2026-07-28 server/discover
+  const modProc = spawnSync(
+    bloodBin,
+    ["mcp"],
+    {
+      input:
+        [
+          JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover", params: { _meta: modernMeta } }),
+          JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: modernMeta } }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: {
+              _meta: modernMeta,
+              name: "note",
+              arguments: { text: "MCP modern note sentinel_mod_111", idempotencyKey: "k-mod-1" },
+            },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: {
+              _meta: modernMeta,
+              name: "note",
+              arguments: { text: "MCP modern note sentinel_mod_111", idempotencyKey: "k-mod-1" },
+            },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: { _meta: modernMeta, name: "note", arguments: { text: "bad", extraKey: 1 } },
+          }),
+        ].join("\n") + "\n",
+      env: mcpEnv,
+      encoding: "utf8",
+    },
+  );
+  if (modProc.status !== 0) throw new Error(`modern mcp failed: ${modProc.stderr}`);
+  const modMap = new Map<number, any>();
+  for (const ln of modProc.stdout.trim().split("\n").filter(Boolean)) {
+    const m = JSON.parse(ln);
+    if (typeof m.id === "number") modMap.set(m.id, m);
   }
-  const byId = new Map<number, { result?: { isError?: boolean; content?: { text?: string }[]; serverInfo?: { name?: string }; tools?: unknown[] }; error?: unknown }>();
-  for (const line of mcpProc.stdout.trim().split("\n").filter(Boolean)) {
-    const msg = JSON.parse(line);
-    if (typeof msg.id === "number") byId.set(msg.id, msg);
+  if (modMap.get(1)?.result?.resultType !== "complete" || !modMap.get(1)?.result?.supportedVersions?.includes("2026-07-28")) {
+    throw new Error(`modern server/discover failed: ${modProc.stdout}`);
   }
-  if (byId.get(1)?.result?.serverInfo?.name !== "relembra-blood") {
-    throw new Error(`MCP initialize failed: ${mcpProc.stdout}`);
+  const modTools = (modMap.get(2)?.result?.tools ?? []).map((t: { name: string }) => t.name);
+  if (JSON.stringify(modTools) !== JSON.stringify(expectedTools)) {
+    throw new Error(`modern tools/list mismatch: ${JSON.stringify(modTools)}`);
   }
-  if ((byId.get(2)?.result?.tools ?? []).length !== 9) {
-    throw new Error(`MCP tools/list expected 9 tools: ${mcpProc.stdout}`);
+  const modNote1 = modMap.get(3)?.result?.structuredContent?.memoryId;
+  const modNote2 = modMap.get(4)?.result?.structuredContent?.memoryId;
+  if (!modNote1 || modNote1 !== modNote2) {
+    throw new Error(`MCP idempotencyKey replay failed: ${JSON.stringify([modMap.get(3), modMap.get(4)])}`);
   }
-  const noteRes = byId.get(3)?.result;
-  if (!noteRes || noteRes.isError || !(noteRes.content?.[0]?.text ?? "").includes("\"ok\":true")) {
-    throw new Error(`MCP tools/call note failed: ${JSON.stringify(byId.get(3))}`);
+  if (!modMap.get(5)?.error) {
+    throw new Error(`MCP failed to reject unknown argument under modern protocol: ${JSON.stringify(modMap.get(5))}`);
   }
-  const mcpNoteId = JSON.parse(noteRes.content?.[0]?.text ?? "{}").data.memory.id as string;
-  const findRes = byId.get(4)?.result;
-  if (!findRes || findRes.isError || !(findRes.content?.[0]?.text ?? "").includes("sentinel_mcp_771")) {
-    throw new Error(`MCP tools/call find missed saved note: ${JSON.stringify(byId.get(4))}`);
+
+  // 6b. Legacy 2025-11-25 initialize + tool calls + owner/retracted checks
+  const legProc = spawnSync(
+    bloodBin,
+    ["mcp"],
+    {
+      input:
+        [
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "1.0" } },
+          }),
+          JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
+          JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "note", arguments: { text: "MCP live dispatch test sentinel_mcp_771", idempotencyKey: "mcp-op-1" } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "find", arguments: { query: "sentinel_mcp_771" } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: { name: "note", arguments: { text: "bad\nmultiline" } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 6,
+            method: "tools/call",
+            params: { name: "retract", arguments: { memoryId: ownerId } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method: "tools/call",
+            params: { name: "supersede", arguments: { memoryId: ownerId, text: "Agent override attempt" } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 8,
+            method: "tools/call",
+            params: { name: "retract", arguments: { memoryId: modNote1 } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 9,
+            method: "tools/call",
+            params: { name: "find", arguments: { query: "sentinel_mod_111" } },
+          }),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 10,
+            method: "tools/call",
+            params: { name: "wake", arguments: {} },
+          }),
+        ].join("\n") + "\n",
+      env: mcpEnv,
+      encoding: "utf8",
+    },
+  );
+  if (legProc.status !== 0) throw new Error(`legacy mcp failed: ${legProc.stderr}`);
+  const byId = new Map<number, any>();
+  for (const ln of legProc.stdout.trim().split("\n").filter(Boolean)) {
+    const m = JSON.parse(ln);
+    if (typeof m.id === "number") byId.set(m.id, m);
   }
-  const badRes = byId.get(5)?.result;
-  if (!badRes || badRes.isError !== true || !(badRes.content?.[0]?.text ?? "").includes("multi-line")) {
+  if (byId.get(1)?.result?.serverInfo?.name !== "relembra" || byId.get(1)?.result?.protocolVersion !== "2025-11-25") {
+    throw new Error(`MCP initialize failed: ${legProc.stdout}`);
+  }
+  if ((byId.get(2)?.result?.tools ?? []).length !== 10) {
+    throw new Error(`MCP tools/list expected 10 tools: ${legProc.stdout}`);
+  }
+  if (!byId.get(3)?.result?.structuredContent?.memoryId || byId.get(3)?.result?.isError) {
+    throw new Error(`MCP note failed: ${JSON.stringify(byId.get(3))}`);
+  }
+  if (!(byId.get(4)?.result?.content?.[0]?.text ?? "").includes("sentinel_mcp_771")) {
+    throw new Error(`MCP find missed note: ${JSON.stringify(byId.get(4))}`);
+  }
+  if (byId.get(5)?.result?.isError !== true || !(byId.get(5)?.result?.content?.[0]?.text ?? "").includes("multi-line")) {
     throw new Error(`MCP guard error check failed: ${JSON.stringify(byId.get(5))}`);
   }
   if (byId.get(6)?.result?.isError !== true || byId.get(7)?.result?.isError !== true) {
     throw new Error(`MCP allowed agent retract/supersede on owner memory: ${JSON.stringify([byId.get(6), byId.get(7)])}`);
   }
-  const ownerZoom = byId.get(8)?.result;
-  if (!ownerZoom || ownerZoom.isError || !(ownerZoom.content?.[0]?.text ?? "").includes("\"status\":\"live\"")) {
-    throw new Error(`MCP owner memory should remain live: ${JSON.stringify(byId.get(8))}`);
+  if (byId.get(8)?.result?.isError) {
+    throw new Error(`MCP retract agent note failed: ${JSON.stringify(byId.get(8))}`);
   }
-
-  // Retract the MCP-created note, then verify MCP zoom refuses to return retracted text.
-  const mcpRetractInput = [
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2026-07-28", capabilities: {}, clientInfo: { name: "e2e", version: "1.0" } },
-    }),
-    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: { name: "retract", arguments: { memoryId: mcpNoteId } },
-    }),
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 3,
-      method: "tools/call",
-      params: { name: "zoom", arguments: { memoryId: mcpNoteId } },
-    }),
-  ].join("\n") + "\n";
-  const mcpRetProc = spawnSync(bloodBin, ["mcp"], { input: mcpRetractInput, env: mcpEnv, encoding: "utf8" });
-  if (mcpRetProc.status !== 0) {
-    throw new Error(`blood mcp retract pass failed (${mcpRetProc.status}): ${mcpRetProc.stderr}`);
+  if ((byId.get(9)?.result?.content?.[0]?.text ?? "").includes("sentinel_mod_111")) {
+    throw new Error(`MCP find leaked retracted memory: ${JSON.stringify(byId.get(9))}`);
   }
-  const retById = new Map<number, { result?: { isError?: boolean; content?: { text?: string }[] } }>();
-  for (const line of mcpRetProc.stdout.trim().split("\n").filter(Boolean)) {
-    const msg = JSON.parse(line);
-    if (typeof msg.id === "number") retById.set(msg.id, msg);
-  }
-  if (retById.get(2)?.result?.isError) {
-    throw new Error(`MCP retract agent note failed: ${JSON.stringify(retById.get(2))}`);
-  }
-  if (retById.get(3)?.result?.isError !== true || (retById.get(3)?.result?.content?.[0]?.text ?? "").includes("sentinel_mcp_771")) {
-    throw new Error(`MCP zoom leaked retracted text: ${JSON.stringify(retById.get(3))}`);
+  if ((byId.get(10)?.result?.content?.[0]?.text ?? "").includes("sentinel_mod_111")) {
+    throw new Error(`MCP wake leaked retracted memory: ${JSON.stringify(byId.get(10))}`);
   }
 
   // 7. H-R1 round-trip: TS note + summarize + promote -> Blood redact -> zero canaries -> export -> TS import
@@ -340,11 +389,7 @@ try {
   };
   const rtMem = createRelembra({ store: rtStore, policy: () => rtPrincipal });
   const rtProv = { agent: "a", harness: "h", model: "m", host: "local", trust: "owner" as const };
-  const rtRoot = await rtMem.note(null, {
-    scope,
-    text: "Root memory canary_root_900",
-    provenance: rtProv,
-  });
+  const rtRoot = await rtMem.note(null, { scope, text: "Root memory canary_root_900", provenance: rtProv });
   await rtMem.submitSummary(null, {
     scope,
     text: "Summary memory canary_sum_901",
@@ -359,21 +404,54 @@ try {
   });
   await rtStore.close();
 
-  const redProc = spawnSync(bloodBin, ["redact", rtRoot.id], {
+  const ptyHelper = join(dir, "pty_confirm.py");
+  writeFileSync(
+    ptyHelper,
+    `import fcntl, os, pty, re, select, subprocess, sys, termios, time
+cmd = sys.argv[1:]
+master, slave = pty.openpty()
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, preexec_fn=setup_ctty, close_fds=True)
+os.close(slave)
+buf = b""
+sent = False
+deadline = time.time() + 10
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.1)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent:
+            m = re.search(r"Type\\s+([A-Za-z0-9]{6})\\s+to confirm", buf.decode("utf-8", "replace"))
+            if m:
+                os.write(master, (m.group(1) + "\\n").encode())
+                sent = True
+    elif proc.poll() is not None:
+        break
+rc = proc.wait(timeout=5)
+os.close(master)
+sys.stdout.buffer.write(buf)
+sys.exit(rc)
+`,
+  );
+  const redProc = spawnSync("python3", [ptyHelper, bloodBin, "redact", rtRoot.id, "--json"], {
     env: { ...process.env, RELEMBRA_HOME: rtDir, RELEMBRA_SCOPE: scope },
     encoding: "utf8",
   });
-  if (redProc.status !== 0) {
-    throw new Error(`blood redact failed: ${redProc.stdout} ${redProc.stderr}`);
-  }
+  if (redProc.status !== 0) throw new Error(`blood redact failed: ${redProc.stdout} ${redProc.stderr}`);
   for (const suffix of ["", "-wal", "-shm"]) {
     const f = `${rtDb}${suffix}`;
     if (!existsSync(f)) continue;
     const raw = readFileSync(f, "latin1");
     for (const canary of ["canary_root_900", "canary_sum_901"]) {
-      if (raw.includes(canary)) {
-        throw new Error(`H-R1 canary ${canary} leaked in ${f}`);
-      }
+      if (raw.includes(canary)) throw new Error(`H-R1 canary ${canary} leaked in ${f}`);
     }
   }
   const expScope1 = spawnSync(bloodBin, ["export"], {
@@ -387,34 +465,17 @@ try {
   if (expScope1.status !== 0 || expScope2.status !== 0) {
     throw new Error(`H-R1 blood export failed: ${expScope1.stderr} ${expScope2.stderr}`);
   }
-  const sumEvtLine = expScope1.stdout
-    .trim()
-    .split("\n")
-    .slice(1)
-    .map((l) => JSON.parse(l))
-    .find((e) => e.kind === "summarize");
+  const sumEvtLine = expScope1.stdout.trim().split("\n").slice(1).map((l) => JSON.parse(l)).find((e) => e.kind === "summarize");
   if (!sumEvtLine || sumEvtLine.redacted !== true || !Array.isArray(sumEvtLine.sources) || "revision" in sumEvtLine) {
     throw new Error(`H-R1 invalid redacted summarize event: ${JSON.stringify(sumEvtLine)}`);
   }
   const promLines = expScope2.stdout.trim().split("\n");
   const promHdr = JSON.parse(promLines[0] as string);
-  const promEvtLine = promLines
-    .slice(1)
-    .map((l) => JSON.parse(l))
-    .find((e) => e.kind === "promote");
-  if (
-    promHdr.format !== 2 ||
-    !promEvtLine ||
-    promEvtLine.redacted !== true ||
-    typeof promEvtLine.origin?.memoryId !== "string" ||
-    "revision" in promEvtLine
-  ) {
+  const promEvtLine = promLines.slice(1).map((l) => JSON.parse(l)).find((e) => e.kind === "promote");
+  if (promHdr.format !== 2 || !promEvtLine || promEvtLine.redacted !== true || typeof promEvtLine.origin?.memoryId !== "string" || "revision" in promEvtLine) {
     throw new Error(`H-R1 invalid redacted promote export: ${expScope2.stdout}`);
   }
-  for (const [label, sc, payload] of [
-    ["s1", scope, expScope1.stdout],
-    ["s2", promScope, expScope2.stdout],
-  ] as const) {
+  for (const [label, sc, payload] of [["s1", scope, expScope1.stdout], ["s2", promScope, expScope2.stdout]] as const) {
     const tDir = join(dir, `hr1-imp-${label}`);
     mkdirSync(tDir, { recursive: true, mode: 0o700 });
     const fPath = join(dir, `hr1-${label}.jsonl`);
@@ -422,12 +483,9 @@ try {
     const tEnv = { ...process.env, RELEMBRA_HOME: tDir, RELEMBRA_SCOPE: sc, RELEMBRA_GLOBAL_SCOPE: "" };
     if (spawnSync(tsBin, ["init"], { env: tEnv }).status !== 0) throw new Error(`ts init ${label} failed`);
     const imp = spawnSync(tsBin, ["import", fPath, "--json"], { env: tEnv, encoding: "utf8" });
-    if (imp.status !== 0) {
-      throw new Error(`H-R1 TS import ${label} failed: ${imp.stdout} ${imp.stderr}`);
-    }
+    if (imp.status !== 0) throw new Error(`H-R1 TS import ${label} failed: ${imp.stdout} ${imp.stderr}`);
   }
 
-  // Keep imported ranking/render helper check exercised directly too
   const fakeMem = {
     id: "m1",
     scope: "s",
@@ -454,7 +512,7 @@ try {
       wakeByteIdentical: true,
       exportLinesMatched: tsExp.length,
       tsImportOfBloodExport: true,
-      mcpE2e: true,
+      mcpDualEra10ToolsE2e: true,
       mcpSecurityE2e: true,
       redactedSummaryPromoteRoundTrip: true,
     }),
