@@ -3,8 +3,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_BIN="$ROOT/bin/relembra"
-TS_BIN="${TS_BIN:-/Users/mneves/.local/bin/relembra}"
-TS_REPO="${TS_REPO:-/Users/mneves/dev/relembra-hq/relembra}"
+TS_REPO="${TS_REPO:-$ROOT/../relembra}"
+TS_BIN="${TS_BIN:-$TS_REPO/bin/relembra}"
+test -x "$TS_BIN" && test "$("$TS_BIN" --version)" != "$("$BLOOD_BIN" --version)" || {
+  echo "Set TS_BIN to the independent TypeScript CLI" >&2
+  exit 1
+}
 SCOPE="b0/interop"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

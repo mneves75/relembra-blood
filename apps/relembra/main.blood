@@ -185,18 +185,17 @@ priv fn json_get_i64(json: str, key: str, fallback: i64) -> i64 {
 priv fn emit_error(json_mode: bool, code: str, rule: str, msg: str, exit_c: i64) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
     if json_mode {
         let ec = core.escape_json(code)
-        let em = core.escape_json(msg)
         if rule.is_empty() {
-            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\",\"message\":\"${em}\"}}")?
+            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\"}}")?
         } else {
             let er = core.escape_json(rule)
-            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\",\"rule\":\"${er}\",\"message\":\"${em}\"}}")?
+            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\",\"rule\":\"${er}\"}}")?
         }
     } else {
         if rule.is_empty() {
             eprint_line("relembra: ${code}: ${msg}")
         } else {
-            eprint_line("relembra: ${code} (${rule}): ${msg}")
+            eprint_line("relembra: ${msg} (${rule})")
         }
     }
     store_sqlite3.exit_code(exit_c)
@@ -400,16 +399,16 @@ priv fn cmd_usage_line(cmd: str) -> str {
     if cmd == "setup" { return "relembra setup [--agent name] [--apply] [--uninstall] [--status-only]" }
     if cmd == "audit" { return "relembra audit [--md path]" }
     if cmd == "note" { return "relembra note [text] [--pin] [--trust t] [--op-id id] [--agent a] [--harness h] [--model m] [--source s]" }
-    if cmd == "find" { return "relembra find <query...> [--limit n]" }
+    if cmd == "find" { return "relembra find <query…> [--limit n]" }
     if cmd == "recall" { return "relembra recall [--limit n] [--retracted]" }
     if cmd == "wake" { return "relembra wake [--budget bytes]" }
-    if cmd == "brief" { return "relembra brief <topic...> [--budget bytes]" }
+    if cmd == "brief" { return "relembra brief <topic…> [--budget bytes]" }
     if cmd == "zoom" { return "relembra zoom <id>" }
     if cmd == "retract" { return "relembra retract <id>" }
     if cmd == "redact" { return "relembra redact <id>" }
     if cmd == "supersede" { return "relembra supersede <id> [text] [--pin] [provenance flags as for note]" }
     if cmd == "pending" { return "relembra pending [--limit n]" }
-    if cmd == "summarize" { return "relembra summarize [text] --of <id>@<revision>... [provenance flags as for note]" }
+    if cmd == "summarize" { return "relembra summarize [text] --of <id>@<revision>… [provenance flags as for note]" }
     if cmd == "sweep" { return "relembra sweep --max-age-days n" }
     if cmd == "check" { return "relembra check" }
     if cmd == "hook" { return "relembra hook [--budget bytes] [--status-only]" }
@@ -423,7 +422,7 @@ priv fn cmd_usage_line(cmd: str) -> str {
 
 priv fn cmd_summary(cmd: str) -> str {
     if cmd == "init" { return "Create the store and print the session-start hook for your agent" }
-    if cmd == "handoff" { return "Save, inspect, take or finish work for a Git checkout or a host-bound bot.\nFor bots the host sets RELEMBRA_SCOPE and RELEMBRA_HANDOFF_KEY." }
+    if cmd == "handoff" { return "Save, inspect, take or finish pending work in this Git checkout" }
     if cmd == "instructions" { return "Print the concise agent behavioral contract for AGENTS.md" }
     if cmd == "setup" { return "Plan or apply ownership-aware agent config wiring" }
     if cmd == "audit" { return "Run read-only hygiene checks over accessible memories" }
@@ -449,15 +448,55 @@ priv fn cmd_summary(cmd: str) -> str {
     ""
 }
 
-priv fn print_help(cmd: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    if !cmd.is_empty() {
+priv fn help_flags(cmd: str) -> str {
+    if cmd == "handoff" { return "\n\nFlags:\n  --agent <value>, --rev <value>, --ttl <value>" }
+    if cmd == "setup" { return "\n\nFlags:\n  --agent <value>, --apply, --uninstall, --status-only" }
+    if cmd == "audit" { return "\n\nFlags:\n  --md <value>" }
+    if cmd == "note" { return "\n\nFlags:\n  --agent <value>, --harness <value>, --model <value>, --source <value>, --trust <value>, --op-id <value>, --pin" }
+    if cmd == "find" { return "\n\nFlags:\n  --limit <value>" }
+    if cmd == "recall" { return "\n\nFlags:\n  --limit <value>, --retracted" }
+    if cmd == "wake" { return "\n\nFlags:\n  --budget <value>" }
+    if cmd == "brief" { return "\n\nFlags:\n  --budget <value>" }
+    if cmd == "supersede" { return "\n\nFlags:\n  --agent <value>, --harness <value>, --model <value>, --source <value>, --trust <value>, --op-id <value>, --pin" }
+    if cmd == "pending" { return "\n\nFlags:\n  --limit <value>" }
+    if cmd == "summarize" { return "\n\nFlags:\n  --agent <value>, --harness <value>, --model <value>, --source <value>, --trust <value>, --op-id <value>, --of <value>" }
+    if cmd == "sweep" { return "\n\nFlags:\n  --max-age-days <value>" }
+    if cmd == "hook" { return "\n\nFlags:\n  --budget <value>, --status-only" }
+    if cmd == "mcp-config" { return "\n\nFlags:\n  --env-vars" }
+    if cmd == "export" { return "\n\nFlags:\n  --after <value>, --limit <value>" }
+    if cmd == "import" { return "\n\nFlags:\n  --optmem <value>" }
+    ""
+}
+
+priv fn print_help(cmd: str, json_mode: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let footer = "\n\nEvery command takes --json. Scope comes from the git project and the OS user, or\nRELEMBRA_SCOPE; reads also cover RELEMBRA_GLOBAL_SCOPE when it is set. The store lives\nin RELEMBRA_HOME (default ~/.relembra).\nSee https://github.com/mneves75/relembra/blob/v1.0.0-beta.22/docs/CLI.md"
+    let text = if cmd.is_empty() {
+        let commands = "relembra: a curated, scoped memory for AI agents\n\nCommands:\n  init          Create the store and print the session-start hook for your agent\n  handoff       Save, inspect, take or finish pending work in this Git checkout\n  instructions  Print the concise agent behavioral contract for AGENTS.md\n  setup         Plan or apply ownership-aware agent config wiring\n  audit         Run read-only hygiene checks over accessible memories\n  note          Save one fact, a single line of at most 280 bytes\n  find          Search memories by words, best match first\n  recall        List the newest memories\n  wake          Print the block a session starts with, within a byte budget\n  brief         Print the memories about one topic, within a byte budget\n  zoom          Show one memory with its provenance, and a summary's sources\n  retract       Hide a memory from agents; its owner still sees it\n  redact        Erase a memory's text everywhere, summaries of it included\n  supersede     Replace a memory with a new line\n  pending       List unpinned memories that no summary covers yet, oldest first\n  summarize     Save a summary of the given memory revisions\n  sweep         Redact memories older than a number of days\n  check         Verify the store and report what it holds\n  hook          Print the wake as a session-start hook response\n  mcp           Serve the memory tools to an MCP client over stdio\n  mcp-config    Print the MCP stdio configuration snippet for clients\n  doctor        Inspect runtime, git, scope and store diagnostics\n  export        Print the scope's events as JSON Lines\n  import        Load an export file or another store dir into the scope\n\nUsage:\n  relembra init\n  relembra handoff save [text] [--rev id] [--agent name] [--ttl dur] | resume | take --rev id [--agent name] | done --rev id\n  relembra instructions\n  relembra setup [--agent name] [--apply] [--uninstall] [--status-only]\n  relembra audit [--md path]\n  relembra note [text] [--pin] [--trust t] [--op-id id] [--agent a] [--harness h] [--model m] [--source s]\n  relembra find <query…> [--limit n]\n  relembra recall [--limit n] [--retracted]\n  relembra wake [--budget bytes]\n  relembra brief <topic…> [--budget bytes]\n  relembra zoom <id>\n  relembra retract <id>\n  relembra redact <id>\n  relembra supersede <id> [text] [--pin] [provenance flags as for note]\n  relembra pending [--limit n]\n  relembra summarize [text] --of <id>@<revision>… [provenance flags as for note]\n  relembra sweep --max-age-days n\n  relembra check\n  relembra hook [--budget bytes] [--status-only]\n  relembra mcp\n  relembra mcp-config [--env-vars]\n  relembra doctor\n  relembra export [--after cursor] [--limit n]\n  relembra import <file> | relembra import --optmem <dir>"
+        "${commands}${footer}"
+    } else {
         let sum = cmd_summary(cmd)
         let u = cmd_usage_line(cmd)
-        write_line("${sum}\n\nUsage:\n  ${u}\n\nEvery command takes --json. Scope comes from the git project and the OS user, or\nRELEMBRA_SCOPE; reads also cover RELEMBRA_GLOBAL_SCOPE when it is set. The store lives\nin RELEMBRA_HOME (default ~/.relembra).")?
-        return
+        let flags = help_flags(cmd)
+        let bot = if cmd == "handoff" { "\n\nFor bots the host sets RELEMBRA_SCOPE and RELEMBRA_HANDOFF_KEY." } else { "" }
+        "relembra ${cmd}: ${sum}\n\nUsage:\n  ${u}${flags}${bot}${footer}"
     }
-    let body = "relembra ${CLI_VERSION} (blood 0.0.25)\n\nCommands:\n  init          Create the store and print the session-start hook for your agent\n  handoff       Save, inspect, take or finish work for a Git checkout or a host-bound bot\n  instructions  Print the concise agent behavioral contract for AGENTS.md\n  setup         Plan or apply ownership-aware agent config wiring\n  audit         Run read-only hygiene checks over accessible memories\n  note          Save one fact, a single line of at most 280 bytes\n  find          Search memories by words, best match first\n  recall        List the newest memories\n  wake          Print the block a session starts with, within a byte budget\n  brief         Print the memories about one topic, within a byte budget\n  zoom          Show one memory with its provenance, and a summary's sources\n  retract       Hide a memory from agents; its owner still sees it\n  redact        Erase a memory's text everywhere, summaries of it included\n  supersede     Replace a memory with a new line\n  pending       List unpinned memories that no summary covers yet, oldest first\n  summarize     Save a summary of the given memory revisions\n  sweep         Redact memories older than a number of days\n  check         Verify the store and report what it holds\n  hook          Print the wake as a session-start hook response\n  mcp           Serve the memory tools to an MCP client over stdio\n  mcp-config    Print the MCP stdio configuration snippet for clients\n  doctor        Inspect runtime, git, scope and store diagnostics\n  export        Print the scope's events as JSON Lines\n  import        Load an export file or another store dir into the scope\n\nGlobal flags: --json, --help (-h), --version\nEvery command takes --json. Scope comes from the git project and the OS user, or\nRELEMBRA_SCOPE; reads also cover RELEMBRA_GLOBAL_SCOPE when it is set. The store lives\nin RELEMBRA_HOME (default ~/.relembra)."
-    write_line(body)?
+    if json_mode {
+        let escaped = core.escape_json(text)
+        write_line("{\"ok\":true,\"data\":{\"usage\":\"${escaped}\"}}")?
+    } else {
+        write_line(text)?
+    }
+}
+
+priv fn short_name(s: str) -> str {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < s.len() && n < 40 {
+        i = i + 1
+        while i < s.len() && s.byte(i) >= 128 && s.byte(i) < 192 { i = i + 1 }
+        n = n + 1
+    }
+    s[0..i]
 }
 
 priv fn join_spaces(words: Vec<str>) -> str {
@@ -521,35 +560,46 @@ priv fn run_mcp_stdio(sc: ScopeInfo) needs { std.sys.Env, std.sys.Stdio, store_s
         let n = std.sys.Stdio.read_in(mut chunk)?
         if n == 0 {
             if framer.finish_into(mut line) is .Line {
-                let s = line.view_of().to_str() catch { _ => "" }
-                if !s.is_empty() {
-                    let _r = store_sqlite3.mcp_handle_line(s, sc.store_path, "", sc.session, sc.global, carrier_id, agent, harness, model, host)?
-                }
-                line.clear()
+                eprint_line("relembra mcp: incomplete message at end of input")
             }
             break
         }
+        let pending = std.bytes.Bytes.new()
         let pos: u64 = 0
         while pos < n {
             let step = framer.feed(chunk.view_range(pos, n), mut line)
             match step {
                 .Line { consumed } => {
                     pos = pos + consumed
-                    let s = line.view_of().to_str() catch { _ => "" }
+                    let s = line.view_of().to_str() catch { _ => "?" }
                     if !s.is_empty() {
-                        let _r = store_sqlite3.mcp_handle_line(s, sc.store_path, "", sc.session, sc.global, carrier_id, agent, harness, model, host)?
+                        pending.push_byte(43)
+                        match find_byte(s, 0) {
+                            .Some(_) => { pending.push_byte(63) },
+                            .None => { pending.push_str(s) },
+                        }
+                        pending.push_byte(10)
                     }
                     line.clear()
                 },
                 .TooLong { consumed } => {
                     pos = pos + consumed
+                    pending.push_str("!oversized\n")
                 },
                 .NeedMore => {
                     break
                 },
             }
         }
+        let frames = pending.to_str() catch { _ => "" }
+        if !frames.is_empty() {
+            let _r = store_sqlite3.mcp_handle_line(frames, sc.store_path, "", sc.session, sc.global, carrier_id, agent, harness, model, host)?
+        }
     }
+}
+
+priv fn quiet_hook(json_mode: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json_mode { write_line("{\"ok\":true,\"data\":null}")? }
 }
 
 priv fn finish_cli_res(r: store_sqlite3.StoreResult, json_mode: bool) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
@@ -612,21 +662,31 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         let json_mode = false
         let has_help = false
         let first_word = ""
+        let leading_help = false
         let hi: u64 = 0
         while hi < sep_idx {
             let a = args[hi]
             if a == "--json" {
                 json_mode = true
             } else if a == "--help" || a == "-h" {
+                if first_word.is_empty() { leading_help = true }
                 has_help = true
             } else if first_word.is_empty() {
                 first_word = a.clone()
             }
             hi = hi + 1
         }
+        if !env_or("BUN_OPTIONS", "").is_empty() || !env_or("BUN_BYTECODE_ORDER_OUT", "").is_empty() {
+            if first_word == "hook" { quiet_hook(json_mode)? }
+            else if first_word == "mcp" {
+                eprint_line("relembra mcp: unsafe runtime environment")
+                store_sqlite3.exit_code(2)
+            } else { emit_error(json_mode, "unsafe-runtime-env", "", "unset BUN_OPTIONS and BUN_BYTECODE_ORDER_OUT", 2)? }
+            return
+        }
         if has_help {
-            let target = if is_known_cmd(first_word) { first_word } else { "" }
-            print_help(target)?
+            let target = if !leading_help && is_known_cmd(first_word) { first_word } else { "" }
+            print_help(target, json_mode)?
             return
         }
 
@@ -651,6 +711,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                         let parsed_eb: i64 = std.num.parse_i64(eb) catch { _ => -1 }
                         if parsed_eb < 1 || parsed_eb > 1000000 {
                             eprint_line("relembra hook: skipped invalid RELEMBRA_WAKE_BUDGET")
+                            quiet_hook(json_mode)?
                             return
                         }
                         h_budget = parsed_eb
@@ -701,11 +762,13 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             }
             if !h_bad.is_empty() {
                 eprint_line("relembra hook: skipped invalid argument ${h_bad}")
+                quiet_hook(json_mode)?
                 return
             }
             let hsc = get_scopes()?
             if !hsc.ok || hsc.session.is_empty() {
                 eprint_line("relembra hook: skipped (${hsc.error_code})")
+                quiet_hook(json_mode)?
                 return
             }
             let hjm: i64 = if json_mode { 1 } else { 0 }
@@ -713,12 +776,14 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             if hr.code != 0 {
                 let hmsg = json_get_str(hr.json, "message")
                 eprint_line("relembra hook: ${hmsg}")
+                quiet_hook(json_mode)?
             }
             return
         }
 
         if cmd == "help" {
             let topic = ""
+            let given = false
             let ti = start + 1
             while ti < args.len() {
                 let a = args[ti]
@@ -726,18 +791,20 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                     ti = ti + 1
                     continue
                 }
-                if !topic.is_empty() {
+                if given {
                     emit_usage(json_mode, "extra-argument", "help takes at most 1 argument")?
                     return
                 }
+                given = true
                 topic = a.clone()
                 ti = ti + 1
             }
-            if !topic.is_empty() && !is_known_cmd(topic) {
-                emit_usage(json_mode, "unknown-command", "unknown command: ${topic}")?
+            if given && !is_known_cmd(topic) {
+                let label = short_name(topic)
+                emit_usage(json_mode, "unknown-command", "unknown command: ${label}")?
                 return
             }
-            print_help(topic)?
+            print_help(topic, json_mode)?
             return
         }
 
@@ -753,7 +820,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 return
             }
             if json_mode {
-                write_line("{\"ok\":true,\"data\":{\"version\":\"${CLI_VERSION}\",\"runtime\":\"blood 0.0.25\"}}")?
+                write_line("{\"ok\":true,\"data\":{\"version\":\"${CLI_VERSION}\"}}")?
             } else {
                 write_line("relembra ${CLI_VERSION}")?
             }
@@ -844,7 +911,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         if cmd == "instructions" {
             if json_mode {
                 let et = core.escape_json(core.AGENT_INSTRUCTIONS_TEXT)
-                write_line("{\"ok\":true,\"data\":{\"text\":\"${et}\"}}")?
+                write_line("{\"ok\":true,\"data\":{\"instructions\":\"${et}\"}}")?
             } else {
                 write_line(core.AGENT_INSTRUCTIONS_TEXT)?
             }
@@ -866,6 +933,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         let jm: i64 = if json_mode { 1 } else { 0 }
 
         if cmd == "doctor" {
+            if sc.error_code == "bad-scope" { require_scope(sc, json_mode)? }
             let se = if sc.ok { "" } else {
                 if sc.error_msg.is_empty() { sc.error_code } else { sc.error_msg }
             }
@@ -874,9 +942,18 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             return
         }
 
-        require_scope(sc, json_mode)?
+        if cmd != "init" || sc.error_code != "no-scope" || !sc.error_rule.is_empty() {
+            require_scope(sc, json_mode && cmd != "mcp")?
+        }
 
         if cmd == "mcp" {
+            let ready = store_sqlite3.mcp_open(sc.store_path)?
+            if ready.code != 0 {
+                let msg = json_get_str(ready.json, "message")
+                eprint_line("relembra mcp: ${msg}")
+                store_sqlite3.exit_code(3)
+                return
+            }
             run_mcp_stdio(sc)?
             return
         }

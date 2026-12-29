@@ -2,15 +2,20 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { findGuardViolation } from "/Users/mneves/dev/relembra-hq/relembra/src/guard.js";
-import { rank } from "/Users/mneves/dev/relembra-hq/relembra/src/ranking.js";
-import { createRelembra } from "/Users/mneves/dev/relembra-hq/relembra/src/relembra.js";
-import { renderMemory } from "/Users/mneves/dev/relembra-hq/relembra/src/render.js";
-import { openSqliteStore } from "/Users/mneves/dev/relembra-hq/relembra/src/sqlite/index.js";
+import { findGuardViolation } from "../../relembra/src/guard.js";
+import { rank } from "../../relembra/src/ranking.js";
+import { createRelembra } from "../../relembra/src/relembra.js";
+import { renderMemory } from "../../relembra/src/render.js";
+import { openSqliteStore } from "../../relembra/src/sqlite/index.js";
 
 const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
-const tsBin = process.env.TS_BIN ?? "/Users/mneves/.local/bin/relembra";
+const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
+if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
+const version = spawnSync(tsBin, ["--version"], {encoding:"utf8"});
+if (version.status !== 0 || version.stdout === spawnSync(bloodBin, ["--version"], {encoding:"utf8"}).stdout) {
+  throw Error("Expected an independent TypeScript CLI in TS_BIN");
+}
 const dir = mkdtempSync(join(tmpdir(), "rb-diff-"));
 
 try {
@@ -244,6 +249,12 @@ try {
             method: "tools/call",
             params: { _meta: modernMeta, name: "note", arguments: { text: "bad", extraKey: 1 } },
           }),
+          ...[["find", {query: ownerId}], ["find", {query: "!!!"}], ["brief", {topic: "!!!"}],
+              ["find", {query: "ã".repeat(675)}], ["find", {query: "🙂".repeat(600)}],
+              ["note", {text:"Unicode key", idempotencyKey:"á".repeat(253)}],
+              ["handoff_take", {revision:7}]].map(
+            ([name, args], i) => JSON.stringify({jsonrpc:"2.0", id: i + 6, method:"tools/call",
+              params:{_meta: modernMeta, name, arguments: args}})),
         ].join("\n") + "\n",
       env: mcpEnv,
       encoding: "utf8",
@@ -258,6 +269,17 @@ try {
   if (modMap.get(1)?.result?.resultType !== "complete" || !modMap.get(1)?.result?.supportedVersions?.includes("2026-07-28")) {
     throw new Error(`modern server/discover failed: ${modProc.stdout}`);
   }
+  if (!modMap.get(6)?.result?.content?.[0]?.text?.includes("sentinel_owner_404"))
+    throw Error("MCP exact id search missed the owner note");
+  for (const id of [7, 8]) {
+    if (!modMap.get(id)?.result?.content?.[0]?.text?.includes("[emptyQueryTerms:"))
+      throw Error("MCP silently dropped empty query warning");
+  }
+  if (!modMap.get(9)?.result?.content?.[0]?.text?.includes("<find>") ||
+      modMap.get(10)?.result?.content?.[0]?.text !== "refused: invalid-argument" ||
+      !modMap.get(11)?.result?.structuredContent?.memoryId ||
+      modMap.get(12)?.error?.message !== "Invalid params: revision must be a string")
+    throw Error("MCP Unicode lengths or argument schema drifted");
   const modTools = (modMap.get(2)?.result?.tools ?? []).map((t: { name: string }) => t.name);
   if (JSON.stringify(modTools) !== JSON.stringify(expectedTools)) {
     throw new Error(`modern tools/list mismatch: ${JSON.stringify(modTools)}`);

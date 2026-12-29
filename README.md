@@ -64,6 +64,32 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
   - Warm 20,000-memory `find` (posting-list index, 100 runs): **1.292 ms** median, **1.857 ms** p95 (target `<= 50 ms`).
   - Cold 20,000-memory `find` (25 runs): **10.01 ms** median (**23.06 ms** p95) vs Bun AOT **30.31 ms** median (**79.75 ms** p95).
 
-## Scope Note
+## CLI and MCP compatibility
 
-No remote GitHub repository has been created; this repository is local-only on `main`.
+The reference is Relembra TypeScript `3bee39b` (`1.0.0-beta.22`), a sibling checkout
+at `../relembra`. Build the native CLI into `bin/relembra` and the reference CLI
+into the sibling's `bin/relembra` or set `TS_BIN` to its executable path. Never use
+the ambient default as the reference. Run with isolated synthetic stores.
+
+```sh
+bun scripts/mcp-contract.ts
+bun scripts/audit-parity.ts
+bun scripts/diff-conformance.ts
+bash scripts/b0-cross-runtime-check.sh
+bun scripts/handoff-bot-e2e.ts
+bun scripts/b3-dropin-e2e.ts  # also needs the local agy, sim and sync launchers
+export RELEMBRA_BINARY="$PWD/bin/relembra" RELEMBRA_REQUIRE_BINARY=1
+preload="$PWD/scripts/native-version.test-preload.ts"
+cd ../relembra
+bun test ./test/cli
+bun test --preload "$preload" test/cli/mcp.test.ts test/cli/help.test.ts \
+  -t 'revision field gating|server/discover answers|version prints the version'
+bun eval/main.ts -- "$RELEMBRA_BINARY" --eval-candidate
+```
+
+Expect six literal version mismatches in the unmodified CLI suite. The focused
+rerun expects Blood's own version, `0.2.0`, without changing the executable.
+The help footer points to the TS CLI reference. This comparison covers the
+standalone CLI, stdio MCP tools and the local SQLite format. It does not
+exercise separate npm APIs or a PostgreSQL deployment. Recheck the generated
+tool catalog on each reference change with `bun scripts/mcp-contract.ts --write`.

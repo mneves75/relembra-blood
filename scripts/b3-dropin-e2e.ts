@@ -5,7 +5,12 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
-const tsBin = process.env.TS_BIN ?? "/Users/mneves/.local/bin/relembra";
+const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
+if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
+const version = spawnSync(tsBin, ["--version"], {encoding:"utf8"});
+if (version.status !== 0 || version.stdout === spawnSync(bloodBin, ["--version"], {encoding:"utf8"}).stdout) {
+  throw Error("Expected an independent TypeScript CLI in TS_BIN");
+}
 const agyHook = "/Users/mneves/.local/bin/relembra-agy-hook";
 const simScript = "/Users/mneves/.local/bin/relembra-sim.ts";
 const syncScript = "/Users/mneves/dev/fleet/agents/launchers/relembra-sync";
@@ -431,10 +436,12 @@ sys.exit(rc)
   console.log("PASS 8/9: owner-trust TTY gate + default-trust supersede of owner note");
 
   // ------------------------------------------------------------------
-  // 9. Strictly read-only check on live ~/.relembra/relembra.db
+  // 9. Strictly read-only check on a synthetic TS database
   // ------------------------------------------------------------------
-  const liveDb = join(homedir(), ".relembra", "relembra.db");
-  const liveEnv = cleanEnv({ RELEMBRA_HOME: join(homedir(), ".relembra"), RELEMBRA_SCOPE: "global" });
+  const liveDb = join(work, "reference", "relembra.db");
+  const liveEnv = cleanEnv({ RELEMBRA_HOME: join(work, "reference"), RELEMBRA_SCOPE: "global" });
+  must(run(tsBin, ["init"], { cwd: gOut, env: liveEnv }).status === 0, "reference init failed");
+  must(run(tsBin, ["note", "synthetic relembra fixture"], { cwd: gOut, env: liveEnv }).status === 0, "reference note failed");
   const tsCheckBefore = run(tsBin, ["check", "--json"], { cwd: gOut, env: liveEnv });
   const mtimeBefore = statSync(liveDb).mtimeMs;
   const bDoc = run(bloodBin, ["doctor", "--json"], { cwd: gOut, env: liveEnv });
@@ -455,7 +462,7 @@ sys.exit(rc)
     `live check mismatch: ts=[${tsMin},${tsMax}] blood=${JSON.stringify(bChkData)}`,
   );
   const tsCount = bChkData.memories;
-  console.log(`PASS 9/9: live ~/.relembra read-only check (memories=${tsCount}, mtime unchanged)`);
+  console.log(`PASS 9/9: synthetic TS read-only check (memories=${tsCount}, mtime unchanged)`);
 
   // ------------------------------------------------------------------
   // 10. Round-1 review regressions: C1 owner-redact import refusal, C2 concurrent redact, M4 float cursor, M7 hook fail-open

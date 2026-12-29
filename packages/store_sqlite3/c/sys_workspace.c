@@ -493,7 +493,7 @@ static int run_git_cmd(const char *git_bin, const char *git_path,
         kill(pid, SIGKILL);
         int st = 0;
         waitpid(pid, &st, 0);
-        return -1;
+        return -3;
     }
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
@@ -541,14 +541,33 @@ static int decode_file_url(const char *after_scheme, char out[PATH_MAX]) {
         }
     }
     out[len] = '\0';
-    if (!rb_utf8_valid(out, len) || has_control_char(out, len)) return -1;
+    if (!rb_utf8_valid(out, len)) return -1;
+    if (has_control_char(out, len)) return -2;
     return 0;
 }
 
 static void make_local_key(const char *path, const char *base_dir, char out[PATH_MAX + 16]) {
     char abs_p[PATH_MAX], real_p[PATH_MAX];
     if (path[0] == '/') snprintf(abs_p, sizeof(abs_p), "%s", path);
-    else path_join(base_dir, path, abs_p);
+    else {
+        /* Resolve dot segments even when the upstream does not exist yet. */
+        char raw[PATH_MAX], *save = NULL;
+        path_join(base_dir, path, raw);
+        size_t used = 0;
+        for (char *part = strtok_r(raw, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+            if (!strcmp(part, ".")) continue;
+            if (!strcmp(part, "..")) {
+                while (used && abs_p[--used] != '/') {}
+                continue;
+            }
+            abs_p[used++] = '/';
+            size_t n = strlen(part);
+            memcpy(abs_p + used, part, n);
+            used += n;
+        }
+        if (!used) abs_p[used++] = '/';
+        abs_p[used] = 0;
+    }
     safe_realpath(abs_p, real_p);
     size_t len = strlen(real_p);
     while (len > 1 && real_p[len - 1] == '/') real_p[--len] = '\0';
@@ -577,7 +596,8 @@ static int normalize_remote_url(const char *url, const char *git_bin, const char
         const char *after = scheme_end + 3;
         if (strcmp(scheme, "file") == 0) {
             char decoded[PATH_MAX];
-            if (decode_file_url(after, decoded) != 0) return -1;
+            int decoded_status = decode_file_url(after, decoded);
+            if (decoded_status != 0) return decoded_status;
             char base_dir[PATH_MAX];
             SBuf sout, serr; int st = -1;
             char *args[] = {(char *)git_bin, "-c", "safe.bareRepository=explicit", "-C", (char *)cwd, "rev-parse", "--show-toplevel", NULL};
@@ -692,7 +712,7 @@ static int git_common_dir(const char *git_bin, const char *git_path, const char 
     char *args[] = {(char *)git_bin, "-c", "safe.bareRepository=explicit", "-C", (char *)cwd,
                     "rev-parse", "--path-format=absolute", "--git-common-dir", NULL};
     int r = run_git_cmd(git_bin, git_path, args, 65536, 0, &st, &sout, &serr);
-    if (r != 0) { rb_sb_free(&sout); rb_sb_free(&serr); return -1; }
+    if (r != 0) { rb_sb_free(&sout); rb_sb_free(&serr); return r; }
     if (st != 0) {
         if (marker == 0 && serr.data && strcasestr(serr.data, "not a git repository (or any ")) {
             *out_not_repo = 1;
@@ -797,7 +817,7 @@ int rb_resolve_scopes_internal(const char *cwd, char *out_session, size_t ses_ca
     char key[PATH_MAX + 32], name[260];
     if (orr != 0) {
         rb_sb_free(&orig_out); rb_sb_free(&orig_err); rb_sb_free(&git_path);
-        *out_err_code = "no-scope"; *out_err_rule = (orr == -2) ? "unsupported-path" : "git-failed";
+        *out_err_code = "no-scope"; *out_err_rule = orr == -3 ? "git-unavailable" : orr == -2 ? "unsupported-path" : "git-failed";
         *out_err_msg = "no scope: git could not read the origin remote";
         return RB_ERR_NO_SCOPE;
     }
@@ -806,7 +826,7 @@ int rb_resolve_scopes_internal(const char *cwd, char *out_session, size_t ses_ca
             int cr = git_common_dir(git_bin, git_path.data, cwd, marker, common, &not_repo);
             if (cr < 0 || (cr == 0 && !not_repo)) {
                 rb_sb_free(&orig_out); rb_sb_free(&orig_err); rb_sb_free(&git_path);
-                *out_err_code = "no-scope"; *out_err_rule = "git-failed";
+                *out_err_code = "no-scope"; *out_err_rule = cr == -2 ? "unsupported-path" : cr == -3 ? "git-unavailable" : "git-failed";
                 *out_err_msg = "no scope: git failed to inspect the repository";
                 return RB_ERR_NO_SCOPE;
             }
@@ -836,7 +856,7 @@ int rb_resolve_scopes_internal(const char *cwd, char *out_session, size_t ses_ca
             int cr = git_common_dir(git_bin, git_path.data, cwd, marker, common, &not_repo);
             if (cr <= 0) {
                 rb_sb_free(&orig_out); rb_sb_free(&orig_err); rb_sb_free(&git_path);
-                *out_err_code = "no-scope"; *out_err_rule = "git-failed";
+                *out_err_code = "no-scope"; *out_err_rule = cr == -2 ? "unsupported-path" : cr == -3 ? "git-unavailable" : "git-failed";
                 *out_err_msg = "no scope: git failed to inspect the repository";
                 return RB_ERR_NO_SCOPE;
             }
@@ -844,7 +864,7 @@ int rb_resolve_scopes_internal(const char *cwd, char *out_session, size_t ses_ca
         }
         if (nrc != 0) {
             rb_sb_free(&orig_out); rb_sb_free(&orig_err); rb_sb_free(&git_path);
-            *out_err_code = "no-scope"; *out_err_rule = "unsupported-origin";
+            *out_err_code = "no-scope"; *out_err_rule = nrc == -2 ? "unsupported-path" : "unsupported-origin";
             *out_err_msg = "no scope: unsupported origin URL";
             return RB_ERR_NO_SCOPE;
         }
@@ -1701,8 +1721,17 @@ int64_t rb_sqlite_read_stdin(int64_t max_bytes, char *out, size_t out_cap) {
     if ((size_t)max_bytes + 4 > out_cap) max_bytes = (int64_t)(out_cap - 4);
     SBuf b; rb_sb_init(&b);
     char chunk[1024];
-    int64_t limit = max_bytes + 16;
+    int64_t limit = max_bytes + 2;
+    int64_t deadline = rb_now_epoch_ms() + 5000;
     for (;;) {
+        struct pollfd wait = { .fd = STDIN_FILENO, .events = POLLIN };
+        int64_t remain = deadline - rb_now_epoch_ms();
+        int ready = remain > 0 ? poll(&wait, 1, (int)remain) : 0;
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) {
+            rb_sb_free(&b);
+            return rb_write_cli_err(out, out_cap, RB_ERR_ARG, "input-timeout", NULL, "stdin timed out");
+        }
         ssize_t r = read(STDIN_FILENO, chunk, sizeof(chunk));
         if (r < 0) { if (errno == EINTR) continue; rb_sb_free(&b); return rb_write_cli_err(out, out_cap, RB_ERR_IO, "internal", NULL, "stdin read failed"); }
         if (r == 0) break;

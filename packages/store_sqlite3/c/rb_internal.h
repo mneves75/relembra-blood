@@ -175,6 +175,14 @@ int64_t rb_now_epoch_ms(void);
 void rb_format_iso_ms(int64_t ms, char *out, size_t cap);
 int rb_parse_iso_ms(const char *iso, int64_t *out_ms);
 uint32_t rb_utf8_decode(const unsigned char *s, size_t len, size_t *pos);
+/* JS string.length uses UTF-16 units. JSON Schema counts Unicode scalars. */
+static inline size_t rb_string_length(const char *s, int utf16) {
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if ((*p & 0xc0) != 0x80) n += 1 + (utf16 && *p >= 0xf0);
+    }
+    return n;
+}
 int rb_utf8_valid(const char *s, size_t len);
 void rb_sha256_bytes(const unsigned char *data, size_t len, char out_hex[65]);
 void rb_sha256_str(const char *s, char out_hex[65]);
@@ -231,6 +239,9 @@ int rb_index_memory_terms(sqlite3 *db, int64_t position, const char *memory_id,
 int rb_remove_memory_terms(sqlite3 *db, int64_t position);
 int rb_split_scopes(const char *scopes_nl, char ***out_arr, size_t *out_n);
 void rb_free_scopes(char **arr, size_t n);
+int rb_find_ranked(sqlite3 *db, char **scopes, size_t ns,
+                            const char *query, int64_t limit,
+                            Hit **out_hits, size_t *out_n, int *out_empty_terms);
 int rb_rank_posting_indexed(sqlite3 *db, char **scopes, size_t nscopes,
                             const char *query, int64_t limit,
                             Hit **out_hits, size_t *out_n, int *out_empty_terms);

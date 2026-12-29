@@ -4,6 +4,7 @@ extern service RbSqlite {
     fn now_ms() -> i64 = "rb_sqlite_now_ms";
     fn exit_code(code: i64) = "rb_sqlite_exit";
     fn init_store(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_init_store";
+    fn mcp_open(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_mcp_open";
     fn bench_find(
         path: std.ffi.CStr,
         scope: std.ffi.CStr,
@@ -278,6 +279,15 @@ pub fn init_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malfo
         let p = std.ffi.CStr.from_str(path)?
         let out = Vec.filled<u8>(4096, 0)
         let rc = RbSqlite.init_store(p, mut out.items.slice_mut(0, 4096))
+        decode_buf(out.view_of(), rc)
+    }
+}
+
+pub fn mcp_open(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let p = std.ffi.CStr.from_str(path)?
+        let out = Vec.filled<u8>(4096, 0)
+        let rc = RbSqlite.mcp_open(p, mut out.items.slice_mut(0, 4096))
         decode_buf(out.view_of(), rc)
     }
 }
