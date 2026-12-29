@@ -1148,9 +1148,10 @@ static int git_snapshot(const char *git_bin, const char *git_path, const char *r
             if (*p) {
                 size_t kl = strlen(p);
                 /* M1: validate full git filter key before passing to -c */
-                int valid_key = (kl > 14 && strncmp(p, "filter.", 7) == 0);
-                int ends_ok = (kl > 13 && (strcmp(p + kl - 6, ".clean") == 0 || strcmp(p + kl - 8, ".process") == 0));
-                if (!valid_key || !ends_ok || kl > 480) {
+                int ends_clean = (kl >= 14 && strcmp(p + kl - 6, ".clean") == 0);
+                int ends_proc = (kl >= 16 && strcmp(p + kl - 8, ".process") == 0);
+                int valid_key = (strncmp(p, "filter.", 7) == 0 && kl <= 480 && (ends_clean || ends_proc));
+                if (!valid_key) {
                     rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
                 }
                 for (size_t ki = 0; ki < kl; ki++) {
@@ -1887,7 +1888,17 @@ static void setup_json_agent(const char *agent, const char *file, const char *cm
                              int apply, int uninstall, int inc_hook, int status_only,
                              int opencode, SBuf *arr, int *first, SBuf *text_out) {
     struct stat st;
-    int exists = (stat(file, &st) == 0);
+    int exists = 0;
+    if (stat(file, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            append_action(arr, first, agent, file, "conflict", "config path is not a regular file; leaving untouched", text_out);
+            return;
+        }
+        exists = 1;
+    } else if (errno != ENOENT) {
+        append_action(arr, first, agent, file, "conflict", "cannot stat config path; leaving untouched", text_out);
+        return;
+    }
     JVal *root = NULL;
     if (exists) {
         int ov = 0;
@@ -2025,7 +2036,17 @@ static void setup_json_agent(const char *agent, const char *file, const char *cm
 static void setup_codex_toml(const char *file, const char *cmd, int apply, int uninstall,
                              SBuf *arr, int *first, SBuf *text_out) {
     struct stat st;
-    int exists = (stat(file, &st) == 0);
+    int exists = 0;
+    if (stat(file, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            append_action(arr, first, "codex", file, "conflict", "config path is not a regular file; leaving untouched", text_out);
+            return;
+        }
+        exists = 1;
+    } else if (errno != ENOENT) {
+        append_action(arr, first, "codex", file, "conflict", "cannot stat config path; leaving untouched", text_out);
+        return;
+    }
     int ov = 0;
     char *raw = NULL;
     if (exists) {

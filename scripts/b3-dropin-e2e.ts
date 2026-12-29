@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -521,31 +521,163 @@ sys.exit(rc)
   must(Number(c2Count) === 10, `C2 concurrent writes lost during redact: got ${c2Count}/10`);
   for (const sfx of ["", "-wal", "-shm"]) {
     const f = join(c2Store, `relembra.db${sfx}`);
-    const check = run("sh", ["-c", `test -f "${f}" && LC_ALL=C grep -a -q "canary_c2_gone_777" "${f}" && echo LEAK || echo OK`]);
-    must(check.stdout.trim() === "OK", `C2 canary leaked in ${f}`);
+    if (sfx !== "" && !existsSync(f)) continue;
+    must(existsSync(f), `C2 expected store file missing: ${f}`);
+    const data = readFileSync(f);
+    must(!data.includes(Buffer.from("canary_c2_gone_777")), `C2 canary leaked in ${f}`);
   }
 
-  // M4: Float cursor `s: 1.5` must be rejected by export --after
+  // M4: Float cursor `s: 1.5` must be rejected by export --after; valid integer cursor `s: 1` must succeed
   const hashFn = (s: string) => {
+    const framed = `${Buffer.byteLength(s, "utf8")}:${s}`;
     let h1 = 0x811c9dc5 >>> 0;
     let h2 = 0x9e3779b1 >>> 0;
-    for (const b of Buffer.from(s, "utf8")) {
+    for (const b of Buffer.from(framed, "utf8")) {
       h1 = Math.imul((h1 ^ b) >>> 0, 0x01000193) >>> 0;
       h2 = Math.imul((h2 ^ b) >>> 0, 0x85ebca6b) >>> 0;
       h2 = ((h2 << 13) | (h2 >>> 19)) >>> 0;
     }
     return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
   };
+  const validCur = "rlmc1_" + Buffer.from(JSON.stringify({ v: 1, s: 1, h: hashFn(c2Scope) })).toString("base64url");
+  const m4Valid = run(bloodBin, ["export", "--after", validCur, "--json"], { env: c2Env });
+  must(m4Valid.status === 0, `M4 valid integer cursor failed: status=${m4Valid.status} out=${m4Valid.stdout} err=${m4Valid.stderr}`);
   const floatCur = "rlmc1_" + Buffer.from(JSON.stringify({ v: 1, s: 1.5, h: hashFn(c2Scope) })).toString("base64url");
   const m4Out = run(bloodBin, ["export", "--after", floatCur, "--json"], { env: c2Env });
   must(m4Out.status !== 0, `M4 float cursor should be refused: ${m4Out.stdout}`);
+  const m4Err = JSON.parse(m4Out.stdout);
+  must(m4Err.error?.rule === "cursor:malformed", `M4 float cursor expected rule cursor:malformed, got ${m4Out.stdout}`);
 
   // M7: hook --unknown-flag must fail open with exit 0
   const m7Out = run(bloodBin, ["hook", "--unknown-flag"], { env: c2Env });
   must(m7Out.status === 0, `M7 hook --unknown-flag exited ${m7Out.status}: ${m7Out.stderr}`);
-  console.log("PASS 10/10: Round-1 regressions (C1, C2, M4, M7)");
+  console.log("PASS 10/11: Round-1 regressions (C1, C2, M4, M7)");
 
-  console.log(JSON.stringify({ ok: true, passed: 10, total: 10, liveMemories: tsCount }));
+  // ------------------------------------------------------------------
+  // 11. Round-2 regressions: H2 cascade redact, H3 supersede rules, M2 OptMem, M6 MCP batch, M7 bad budget
+  // ------------------------------------------------------------------
+  // H2: Cascading redaction import onto existing live root + summary must succeed and leave 0 live memories
+  const h2Scope = "b3/h2";
+  const h2Src = join(work, "h2-src");
+  const h2Dst = join(work, "h2-dst");
+  const h2SrcEnv = cleanEnv({ RELEMBRA_HOME: h2Src, RELEMBRA_SCOPE: h2Scope });
+  const h2DstEnv = cleanEnv({ RELEMBRA_HOME: h2Dst, RELEMBRA_SCOPE: h2Scope });
+  must(run(bloodBin, ["init"], { env: h2SrcEnv }).status === 0, "h2 src init failed");
+  must(run(bloodBin, ["init"], { env: h2DstEnv }).status === 0, "h2 dst init failed");
+  const h2RootId = JSON.parse(run(bloodBin, ["note", "H2 root cascade fact", "--json"], { env: h2SrcEnv }).stdout).data.memory.id as string;
+  const h2SumId = JSON.parse(run(bloodBin, ["summarize", "H2 derived summary fact", "--of", `${h2RootId}@1`, "--json"], { env: h2SrcEnv }).stdout).data.memory.id as string;
+  const h2Seed = run(bloodBin, ["export"], { env: h2SrcEnv });
+  must(h2Seed.status === 0, "h2 seed export failed");
+  const h2SeedFile = join(work, "h2-seed.jsonl");
+  writeFileSync(h2SeedFile, h2Seed.stdout, "utf8");
+  must(run(bloodBin, ["import", h2SeedFile, "--json"], { env: h2DstEnv }).status === 0, "h2 seed import failed");
+  must(run(bloodBin, ["redact", h2RootId, "--json"], { env: h2SrcEnv }).status === 0, "h2 root redact failed");
+  const h2CascadeExp = run(bloodBin, ["export"], { env: h2SrcEnv });
+  must(h2CascadeExp.status === 0, "h2 cascade export failed");
+  const h2CascadeFile = join(work, "h2-cascade.jsonl");
+  writeFileSync(h2CascadeFile, h2CascadeExp.stdout, "utf8");
+  const h2Imp = run(bloodBin, ["import", h2CascadeFile, "--json"], { env: h2DstEnv });
+  must(h2Imp.status === 0, `H2 cascading redact import failed: out=${h2Imp.stdout} err=${h2Imp.stderr}`);
+  const h2Live = run("sqlite3", [join(h2Dst, "relembra.db"), "SELECT count(*) FROM memories WHERE status='live';"]).stdout.trim();
+  must(Number(h2Live) === 0, `H2 expected 0 live memories after cascade import, got ${h2Live}`);
+  const h2Tombs = run("sqlite3", [join(h2Dst, "relembra.db"), `SELECT count(*) FROM tombstones WHERE id IN ('${h2RootId}','${h2SumId}');`]).stdout.trim();
+  must(Number(h2Tombs) === 2, `H2 expected 2 tombstones, got ${h2Tombs}`);
+
+  // H3: Supersede replay rejects retracted/summary replacements and persists pending-target supersede event
+  const h3Scope = "b3/h3";
+  const h3Store = join(work, "h3-store");
+  const h3Env = cleanEnv({ RELEMBRA_HOME: h3Store, RELEMBRA_SCOPE: h3Scope });
+  must(run(bloodBin, ["init"], { env: h3Env }).status === 0, "h3 init failed");
+  const h3Live = JSON.parse(run(bloodBin, ["note", "H3 live target", "--json"], { env: h3Env }).stdout).data.memory.id as string;
+  const h3Ret = JSON.parse(run(bloodBin, ["note", "H3 retracted repl", "--json"], { env: h3Env }).stdout).data.memory.id as string;
+  must(run(bloodBin, ["retract", h3Ret, "--json"], { env: h3Env }).status === 0, "h3 retract failed");
+  const h3Sum = JSON.parse(run(bloodBin, ["summarize", "H3 summary repl", "--of", `${h3Live}@1`, "--json"], { env: h3Env }).stdout).data.memory.id as string;
+
+  const h3BadRet = join(work, "h3-bad-ret.jsonl");
+  writeFileSync(h3BadRet, [
+    JSON.stringify({ export: "relembra", format: 1, relembra: "0.2.0", scopes: [h3Scope] }),
+    JSON.stringify({ format: 1, kind: "supersede", seq: 10, memoryId: h3Live, scope: h3Scope, principalId: "p", by: h3Ret }),
+  ].join("\n") + "\n");
+  const h3BadRetRes = run(bloodBin, ["import", h3BadRet, "--json"], { env: h3Env });
+  must(h3BadRetRes.status !== 0 && JSON.parse(h3BadRetRes.stdout).error?.rule === "conflict", `H3 retracted replacement should conflict: ${h3BadRetRes.stdout}`);
+
+  const h3BadSum = join(work, "h3-bad-sum.jsonl");
+  writeFileSync(h3BadSum, [
+    JSON.stringify({ export: "relembra", format: 1, relembra: "0.2.0", scopes: [h3Scope] }),
+    JSON.stringify({ format: 1, kind: "supersede", seq: 11, memoryId: h3Live, scope: h3Scope, principalId: "p", by: h3Sum }),
+  ].join("\n") + "\n");
+  const h3BadSumRes = run(bloodBin, ["import", h3BadSum, "--json"], { env: h3Env });
+  must(h3BadSumRes.status !== 0 && JSON.parse(h3BadSumRes.stdout).error?.rule === "malformed", `H3 summary replacement should be malformed: ${h3BadSumRes.stdout}`);
+
+  const h3PendingFile = join(work, "h3-pending.jsonl");
+  writeFileSync(h3PendingFile, [
+    JSON.stringify({ export: "relembra", format: 1, relembra: "0.2.0", scopes: [h3Scope] }),
+    JSON.stringify({ format: 1, kind: "note", seq: 1, memoryId: "p-old-1", scope: h3Scope, principalId: "p", pinned: false, redacted: true }),
+    JSON.stringify({ format: 1, kind: "note", seq: 2, memoryId: "p-new-1", scope: h3Scope, principalId: "p", pinned: false, redacted: true }),
+    JSON.stringify({ format: 1, kind: "supersede", seq: 3, memoryId: "p-old-1", scope: h3Scope, principalId: "p", by: "p-new-1" }),
+    JSON.stringify({ format: 1, kind: "redact", seq: 4, memoryId: "p-old-1", scope: h3Scope, cause: "request", principalId: "p" }),
+    JSON.stringify({ format: 1, kind: "redact", seq: 5, memoryId: "p-new-1", scope: h3Scope, cause: "request", principalId: "p" }),
+  ].join("\n") + "\n");
+  const h3PendRes = run(bloodBin, ["import", h3PendingFile, "--json"], { env: h3Env });
+  must(h3PendRes.status === 0, `H3 pending supersede import failed: ${h3PendRes.stdout} ${h3PendRes.stderr}`);
+  const h3SupCnt = run("sqlite3", [join(h3Store, "relembra.db"), "SELECT count(*) FROM events WHERE kind='supersede' AND memory_id='p-old-1';"]).stdout.trim();
+  must(Number(h3SupCnt) === 1, `H3 expected pending supersede event persisted, got ${h3SupCnt}`);
+
+  // M2: OptMem rejects embedded NUL / embedded newline and adopts legacy width=0 checkpoint
+  const m2Scope = "b3/m2";
+  const m2Store = join(work, "m2-store");
+  const m2Env = cleanEnv({ RELEMBRA_HOME: m2Store, RELEMBRA_SCOPE: m2Scope });
+  must(run(bloodBin, ["init"], { env: m2Env }).status === 0, "m2 init failed");
+  const omNulDir = join(work, "om-nul"); mkdirSync(omNulDir, { recursive: true });
+  writeFileSync(join(omNulDir, "LOG.txt"), Buffer.from("abc\0de  \n"));
+  const omNulRes = run(bloodBin, ["import", "--optmem", omNulDir, "--json"], { env: m2Env });
+  must(omNulRes.status !== 0 && JSON.parse(omNulRes.stdout).error?.rule === "not-optmem", `M2 embedded NUL should fail: ${omNulRes.stdout}`);
+
+  const omNlDir = join(work, "om-nl"); mkdirSync(omNlDir, { recursive: true });
+  writeFileSync(join(omNlDir, "LOG.txt"), "abcdef\nab\ncd\n");
+  const omNlRes = run(bloodBin, ["import", "--optmem", omNlDir, "--json"], { env: m2Env });
+  must(omNlRes.status !== 0 && JSON.parse(omNlRes.stdout).error?.rule === "not-optmem", `M2 embedded newline should fail: ${omNlRes.stdout}`);
+
+  const omOkDir = join(work, "om-ok"); mkdirSync(omOkDir, { recursive: true });
+  writeFileSync(join(omOkDir, "LOG.txt"), "alpha   \nbeta    \n");
+  const omOk1 = run(bloodBin, ["import", "--optmem", omOkDir, "--json"], { env: m2Env });
+  must(omOk1.status === 0 && JSON.parse(omOk1.stdout).data.imported === 2, `M2 initial OptMem import failed: ${omOk1.stdout}`);
+  must(run("sqlite3", [join(m2Store, "relembra.db"), "UPDATE import_checkpoints SET width = 0;"]).status === 0, "M2 legacy width=0 setup failed");
+  writeFileSync(join(omOkDir, "LOG.txt"), "alpha   \nbeta    \ngamma   \n");
+  const omOk2 = run(bloodBin, ["import", "--optmem", omOkDir, "--json"], { env: m2Env });
+  must(omOk2.status === 0, `M2 legacy width=0 adopt failed: ${omOk2.stdout}`);
+  const omOk2Data = JSON.parse(omOk2.stdout).data;
+  must(omOk2Data.imported === 1 && omOk2Data.skipped === 2, `M2 unexpected counts: ${omOk2.stdout}`);
+  const omWidth = run("sqlite3", [join(m2Store, "relembra.db"), "SELECT width FROM import_checkpoints LIMIT 1;"]).stdout.trim();
+  must(Number(omWidth) === 9, `M2 expected checkpoint width updated to 9, got ${omWidth}`);
+
+  // M6: MCP 2025-03-26 batch limit of 64 and same-batch cancellation
+  const overBatch = Array.from({ length: 65 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping", params: {} }));
+  const cancelBatch = [
+    { jsonrpc: "2.0", id: 10, method: "ping", params: {} },
+    { jsonrpc: "2.0", id: 11, method: "ping", params: {} },
+    { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 11 } },
+  ];
+  const m6In = [
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } }),
+    JSON.stringify(overBatch),
+    JSON.stringify(cancelBatch),
+  ].join("\n") + "\n";
+  const m6Out = run(bloodBin, ["mcp"], { env: m2Env, input: m6In });
+  must(m6Out.status === 0, `M6 mcp exited ${m6Out.status}: ${m6Out.stderr}`);
+  const m6Lines = m6Out.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  must(m6Lines.length === 3, `M6 expected 3 MCP responses, got ${m6Lines.length}: ${m6Out.stdout}`);
+  must(m6Lines[1].error?.code === -32600 && m6Lines[1].error?.data?.maxBatch === 64, `M6 expected maxBatch 64 error: ${JSON.stringify(m6Lines[1])}`);
+  must(Array.isArray(m6Lines[2]) && m6Lines[2].length === 1 && m6Lines[2][0].id === 10, `M6 cancellation failed: ${JSON.stringify(m6Lines[2])}`);
+
+  // M7: hook --budget=notanumber must exit 0, emit empty stdout, and emit exactly 1 stderr line
+  const m7BadBud = run(bloodBin, ["hook", "--budget=notanumber"], { env: m2Env });
+  const m7ErrLines = m7BadBud.stderr.trim().split("\n").filter(Boolean);
+  must(m7BadBud.status === 0 && m7BadBud.stdout === "" && m7ErrLines.length === 1,
+    `M7 bad budget unexpected: status=${m7BadBud.status} out=${JSON.stringify(m7BadBud.stdout)} err=${JSON.stringify(m7BadBud.stderr)}`);
+  console.log("PASS 11/11: Round-2 regressions (H2, H3, M2, M6, M7)");
+
+  console.log(JSON.stringify({ ok: true, passed: 11, total: 11, liveMemories: tsCount }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

@@ -241,8 +241,8 @@ void rb_append_memory_row_json(sqlite3_stmt *s, int col_id, SBuf *out);
 void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int rev,
                           int64_t at_ms, const char *trust, const char *text,
                           const char *status_prefix);
-void rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
-                       SBuf *xml, IdList *out_ids, SBuf *pinned_json);
+int rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
+                      SBuf *xml, IdList *out_ids, SBuf *pinned_json);
 int rb_record_exposures_in_tx(sqlite3 *db, const char *carrier_id, const char *carrier_kind,
                               const IdList *ids, int64_t now_ms, int *out_hit_redacted);
 int rb_compose_wake_db(sqlite3 *db, const char *session_scope, const char *global_scope,

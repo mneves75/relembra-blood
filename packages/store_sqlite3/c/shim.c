@@ -1779,7 +1779,7 @@ int rb_collect_redaction_plan(sqlite3 *db, const char *scope, const char *memory
     if (st != SQLITE_ROW && st != SQLITE_DONE) return RB_ERR_SQLITE;
     if (!exists) return RB_ERR_NOT_FOUND;
 
-    rb_id_list_push(out_ids, memory_id);
+    if (rb_id_list_push(out_ids, memory_id) != RB_OK) return RB_ERR_IO;
     for (size_t qi = 0; qi < out_ids->len; qi++) {
         if (sqlite3_prepare_v2(db,
                 "SELECT id, provenance FROM memories WHERE "
@@ -1791,7 +1791,7 @@ int rb_collect_redaction_plan(sqlite3 *db, const char *scope, const char *memory
         while ((bstep = sqlite3_step(s)) == SQLITE_ROW) {
             const char *did = (const char *)sqlite3_column_text(s, 0);
             if (did && !rb_id_list_has(out_ids, did)) {
-                rb_id_list_push(out_ids, did);
+                if (rb_id_list_push(out_ids, did) != RB_OK) { sqlite3_finalize(s); return RB_ERR_IO; }
                 char tr[16]; rb_extract_trust((const char *)sqlite3_column_text(s, 1), tr, sizeof(tr));
                 if (out_owner_count && strcmp(tr, "owner") == 0) (*out_owner_count)++;
             }
@@ -1817,8 +1817,12 @@ int rb_db_redact_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
         int64_t seq = 0;
         rc = rb_db_redact_single_in_tx(db, list.items[i], principal_id, i == 0 ? cause : "source", &seq);
         if (rc != RB_OK) { rb_id_list_free(&list); return rc; }
-        if (i == 0) { if (out_rseq) *out_rseq = seq; if (out_redacted) rb_id_list_push(out_redacted, list.items[i]); }
-        else { if (out_derived) rb_id_list_push(out_derived, list.items[i]); }
+        if (i == 0) {
+            if (out_rseq) *out_rseq = seq;
+            if (out_redacted && rb_id_list_push(out_redacted, list.items[i]) != RB_OK) { rb_id_list_free(&list); return RB_ERR_IO; }
+        } else {
+            if (out_derived && rb_id_list_push(out_derived, list.items[i]) != RB_OK) { rb_id_list_free(&list); return RB_ERR_IO; }
+        }
     }
     rb_id_list_free(&list);
     return RB_OK;
@@ -1980,14 +1984,14 @@ void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int rev,
     rb_sb_puts(out, "</memory>");
 }
 
-void rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
-                       SBuf *xml, IdList *out_ids, SBuf *pinned_json) {
+int rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
+                      SBuf *xml, IdList *out_ids, SBuf *pinned_json) {
     rb_sb_init(xml);
     if (pinned_json) { rb_sb_init(pinned_json); rb_sb_putc(pinned_json, '['); }
     const size_t overhead = strlen("<wake>\n</wake>");
     if (budget_bytes <= 0 || (size_t)budget_bytes < overhead) {
         if (pinned_json) rb_sb_putc(pinned_json, ']');
-        return;
+        return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
     }
     rb_sb_puts(xml, "<wake>\n");
     sqlite3_stmt *s = NULL; int in_pinned_prefix = 1, pinned_cnt = 0;
@@ -1996,41 +2000,53 @@ void rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
             "FROM memories WHERE scope = ? AND status = 'live' "
             "ORDER BY CASE WHEN pinned = 1 AND provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 0 "
             "              WHEN provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 1 ELSE 2 END ASC, "
-            "         seq DESC, id ASC", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT);
-        while (sqlite3_step(s) == SQLITE_ROW) {
-            const char *id = (const char *)sqlite3_column_text(s, 0);
-            const char *sc = (const char *)sqlite3_column_text(s, 1);
-            int rev = sqlite3_column_int(s, 2);
-            int64_t at = sqlite3_column_int64(s, 3);
-            const char *prov = (const char *)sqlite3_column_text(s, 4);
-            const char *txt = (const char *)sqlite3_column_text(s, 5);
-            int pinned = sqlite3_column_int(s, 6);
-            char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
-            int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
-            SBuf line; rb_sb_init(&line);
-            rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
-            rb_sb_putc(&line, '\n');
-            if (xml->len + line.len + strlen("</wake>") <= (size_t)budget_bytes) {
-                rb_sb_putn(xml, line.data, line.len);
-                if (out_ids) rb_id_list_push(out_ids, id);
-                if (in_pinned_prefix && is_eff_pinned && pinned_json) {
-                    if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
-                    rb_sb_json_str(pinned_json, id); pinned_cnt++;
-                } else in_pinned_prefix = 0;
-            } else {
-                in_pinned_prefix = 0;
-                SBuf idx; rb_sb_init(&idx);
-                rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
-                if (xml->len + idx.len + strlen("</wake>") <= (size_t)budget_bytes) rb_sb_putn(xml, idx.data, idx.len);
-                rb_sb_free(&idx);
-            }
-            rb_sb_free(&line);
-        }
-        sqlite3_finalize(s);
+            "         seq DESC, id ASC", -1, &s, NULL) != SQLITE_OK) {
+        return RB_ERR_SQLITE;
     }
+    sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT);
+    int wstep;
+    while ((wstep = sqlite3_step(s)) == SQLITE_ROW) {
+        const char *id = (const char *)sqlite3_column_text(s, 0);
+        const char *sc = (const char *)sqlite3_column_text(s, 1);
+        int rev = sqlite3_column_int(s, 2);
+        int64_t at = sqlite3_column_int64(s, 3);
+        const char *prov = (const char *)sqlite3_column_text(s, 4);
+        const char *txt = (const char *)sqlite3_column_text(s, 5);
+        int pinned = sqlite3_column_int(s, 6);
+        char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
+        int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
+        SBuf line; rb_sb_init(&line);
+        rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
+        rb_sb_putc(&line, '\n');
+        if (line.oom) { rb_sb_free(&line); sqlite3_finalize(s); return RB_ERR_IO; }
+        if (xml->len + line.len + strlen("</wake>") <= (size_t)budget_bytes) {
+            rb_sb_putn(xml, line.data, line.len);
+            if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) {
+                rb_sb_free(&line); sqlite3_finalize(s); return RB_ERR_IO;
+            }
+            if (in_pinned_prefix && is_eff_pinned && pinned_json) {
+                if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
+                rb_sb_json_str(pinned_json, id); pinned_cnt++;
+                if (pinned_json->oom) { rb_sb_free(&line); sqlite3_finalize(s); return RB_ERR_IO; }
+            } else in_pinned_prefix = 0;
+        } else {
+            in_pinned_prefix = 0;
+            SBuf idx; rb_sb_init(&idx);
+            rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
+            if (idx.oom) { rb_sb_free(&idx); rb_sb_free(&line); sqlite3_finalize(s); return RB_ERR_IO; }
+            if (xml->len + idx.len + strlen("</wake>") <= (size_t)budget_bytes) {
+                rb_sb_putn(xml, idx.data, idx.len);
+                if (xml->oom) { rb_sb_free(&idx); rb_sb_free(&line); sqlite3_finalize(s); return RB_ERR_IO; }
+            }
+            rb_sb_free(&idx);
+        }
+        rb_sb_free(&line);
+    }
+    sqlite3_finalize(s);
+    if (wstep != SQLITE_DONE) return RB_ERR_SQLITE;
     rb_sb_puts(xml, "</wake>");
     if (pinned_json) rb_sb_putc(pinned_json, ']');
+    return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
 }
 
 int rb_record_exposures_in_tx(sqlite3 *db, const char *carrier_id, const char *carrier_kind,
@@ -2048,7 +2064,9 @@ int rb_record_exposures_in_tx(sqlite3 *db, const char *carrier_id, const char *c
         sqlite3_bind_int64(ins, 4, now_ms);
         if (sqlite3_step(ins) != SQLITE_DONE) { sqlite3_finalize(ins); sqlite3_finalize(chk); return RB_ERR_SQLITE; }
         sqlite3_reset(chk); sqlite3_bind_text(chk, 1, ids->items[i], -1, SQLITE_TRANSIENT);
-        if (sqlite3_step(chk) == SQLITE_ROW) { if (out_hit_redacted) *out_hit_redacted = 1; }
+        int cst = sqlite3_step(chk);
+        if (cst == SQLITE_ROW) { if (out_hit_redacted) *out_hit_redacted = 1; }
+        else if (cst != SQLITE_DONE) { sqlite3_finalize(ins); sqlite3_finalize(chk); return RB_ERR_SQLITE; }
     }
     sqlite3_finalize(ins); sqlite3_finalize(chk);
     return RB_OK;
@@ -2081,7 +2099,11 @@ int rb_compose_wake_db(sqlite3 *db, const char *session_scope, const char *globa
         if ((size_t)budget_bytes < min_frame) {
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_BUDGET, "budget", NULL, "budget cannot hold wake frame");
         }
-        rb_build_wake_xml(db, session_scope, budget_bytes, out_text, out_ids, NULL);
+        int brc = rb_build_wake_xml(db, session_scope, budget_bytes, out_text, out_ids, NULL);
+        if (brc != RB_OK) {
+            rb_sb_free(out_text);
+            return (int)rb_write_cli_err(err_buf, err_cap, brc, rb_rc_to_code(brc), NULL, "failed to compose wake");
+        }
     } else {
         int64_t shared = budget_bytes - 1;
         int64_t session_share = shared / 2;
@@ -2090,17 +2112,36 @@ int rb_compose_wake_db(sqlite3 *db, const char *session_scope, const char *globa
         }
         SBuf probe, glo, ses;
         IdList g_ids = {0}, s_ids = {0};
-        rb_build_wake_xml(db, session_scope, session_share, &probe, NULL, NULL);
-        rb_build_wake_xml(db, global_scope, shared - (int64_t)probe.len, &glo, &g_ids, NULL);
+        int brc = rb_build_wake_xml(db, session_scope, session_share, &probe, NULL, NULL);
+        if (brc == RB_OK) brc = rb_build_wake_xml(db, global_scope, shared - (int64_t)probe.len, &glo, &g_ids, NULL);
+        else rb_sb_init(&glo);
         rb_sb_free(&probe);
-        rb_build_wake_xml(db, session_scope, shared - (int64_t)glo.len, &ses, &s_ids, NULL);
-        rb_sb_putn(out_text, ses.data, ses.len);
-        rb_sb_putc(out_text, '\n');
-        rb_sb_putn(out_text, glo.data, glo.len);
+        if (brc == RB_OK) brc = rb_build_wake_xml(db, session_scope, shared - (int64_t)glo.len, &ses, &s_ids, NULL);
+        else rb_sb_init(&ses);
+        if (brc == RB_OK) {
+            rb_sb_putn(out_text, ses.data, ses.len);
+            rb_sb_putc(out_text, '\n');
+            rb_sb_putn(out_text, glo.data, glo.len);
+            if (out_text->oom) brc = RB_ERR_IO;
+        }
         rb_sb_free(&ses); rb_sb_free(&glo);
-        for (size_t i = 0; i < s_ids.len; i++) rb_id_list_push(out_ids, s_ids.items[i]);
-        for (size_t i = 0; i < g_ids.len; i++) if (!rb_id_list_has(out_ids, g_ids.items[i])) rb_id_list_push(out_ids, g_ids.items[i]);
+        if (brc == RB_OK) {
+            for (size_t i = 0; i < s_ids.len; i++) {
+                if (rb_id_list_push(out_ids, s_ids.items[i]) != RB_OK) { brc = RB_ERR_IO; break; }
+            }
+        }
+        if (brc == RB_OK) {
+            for (size_t i = 0; i < g_ids.len; i++) {
+                if (!rb_id_list_has(out_ids, g_ids.items[i]) && rb_id_list_push(out_ids, g_ids.items[i]) != RB_OK) {
+                    brc = RB_ERR_IO; break;
+                }
+            }
+        }
         rb_id_list_free(&s_ids); rb_id_list_free(&g_ids);
+        if (brc != RB_OK) {
+            rb_sb_free(out_text);
+            return (int)rb_write_cli_err(err_buf, err_cap, brc, rb_rc_to_code(brc), NULL, "failed to compose wake");
+        }
     }
 
     if (carrier_id && carrier_id[0] && needs_exposure_write(db, carrier_id, out_ids)) {
@@ -2818,7 +2859,10 @@ int64_t rb_sqlite_cli_sweep(const char *path, const char *scope, int64_t max_age
     int sstep;
     while ((sstep = sqlite3_step(s)) == SQLITE_ROW) {
         const char *id = (const char *)sqlite3_column_text(s, 0);
-        if (id) rb_id_list_push(&roots, id);
+        if (id && rb_id_list_push(&roots, id) != RB_OK) {
+            sqlite3_finalize(s); rb_id_list_free(&roots); sqlite3_close(db);
+            return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "internal", NULL, "out of memory collecting sweep targets");
+        }
     }
     sqlite3_finalize(s);
     if (sstep != SQLITE_DONE) {
@@ -3365,8 +3409,14 @@ int64_t rb_sqlite_eval_stdio_loop(void) {
             int allowed = 0;
             if (sc && ra && ra->kind == J_ARR) for (size_t i = 0; i < ra->len; i++) if (ra->items[i]->kind == J_STR && strcmp(ra->items[i]->str, sc) == 0) { allowed = 1; break; }
             SBuf xml, pj;
-            if (allowed) rb_build_wake_xml(db, sc, bud, &xml, NULL, &pj);
-            else { rb_sb_init(&xml); rb_sb_puts(&xml, ""); rb_sb_init(&pj); rb_sb_puts(&pj, "[]"); }
+            if (allowed) {
+                int brc = rb_build_wake_xml(db, sc, bud, &xml, NULL, &pj);
+                if (brc != RB_OK) {
+                    rb_sb_free(&xml); rb_sb_free(&pj);
+                    eval_reply_err(req_id, rb_rc_to_code(brc), "wake failed");
+                    j_free(req); continue;
+                }
+            } else { rb_sb_init(&xml); rb_sb_puts(&xml, ""); rb_sb_init(&pj); rb_sb_puts(&pj, "[]"); }
             SBuf b; rb_sb_init(&b); rb_sb_puts(&b, "{\"id\":"); rb_sb_json_str(&b, req_id);
             rb_sb_puts(&b, ",\"ok\":true,\"result\":{\"text\":"); rb_sb_json_str(&b, xml.data ? xml.data : "");
             rb_sb_puts(&b, ",\"pinned\":"); rb_sb_puts(&b, pj.data ? pj.data : "[]"); rb_sb_puts(&b, "}}\n");

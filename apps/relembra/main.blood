@@ -643,12 +643,22 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
 
         // M7: hook is strictly fail-open even on malformed/unknown flags (exit 0 + at most 1 stderr line).
         if cmd == "hook" {
-            let h_budget: i64 = match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
-                .Some(eb) => if eb.is_empty() { 9500 } else { std.num.parse_i64(eb) catch { _ => 9500 } },
-                .None => 9500,
+            let h_budget: i64 = 9500
+            let h_bad = ""
+            match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
+                .Some(eb) => {
+                    if !eb.is_empty() {
+                        let parsed_eb: i64 = std.num.parse_i64(eb) catch { _ => -1 }
+                        if parsed_eb < 1 || parsed_eb > 1000000 {
+                            eprint_line("relembra hook: skipped invalid RELEMBRA_WAKE_BUDGET")
+                            return
+                        }
+                        h_budget = parsed_eb
+                    }
+                },
+                .None => {},
             }
             let h_status: i64 = 0
-            let h_bad = ""
             let hi2 = start + 1
             while hi2 < args.len() {
                 let ha = args[hi2]
@@ -661,14 +671,28 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                     hi2 = hi2 + 1
                     continue
                 }
-                if ha == "--budget" && hi2 + 1 < args.len() {
-                    h_budget = std.num.parse_i64(args[hi2 + 1]) catch { _ => 9500 }
+                if ha == "--budget" {
+                    if hi2 + 1 >= args.len() {
+                        h_bad = "--budget (missing value)".clone()
+                        break
+                    }
+                    let parsed_b: i64 = std.num.parse_i64(args[hi2 + 1]) catch { _ => -1 }
+                    if parsed_b < 1 || parsed_b > 1000000 {
+                        h_bad = "--budget".clone()
+                        break
+                    }
+                    h_budget = parsed_b
                     hi2 = hi2 + 2
                     continue
                 }
                 if starts_at(ha, 0, "--budget=") {
                     let bv = ha[9..ha.len()]
-                    h_budget = std.num.parse_i64(bv) catch { _ => 9500 }
+                    let parsed_b: i64 = std.num.parse_i64(bv) catch { _ => -1 }
+                    if parsed_b < 1 || parsed_b > 1000000 {
+                        h_bad = ha.clone()
+                        break
+                    }
+                    h_budget = parsed_b
                     hi2 = hi2 + 1
                     continue
                 }
@@ -847,30 +871,6 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             }
             let r = store_sqlite3.cli_doctor(sc.store_path, "", sc.session, sc.global, se, jm)?
             finish_cli_res(r, json_mode)?
-            return
-        }
-
-        if cmd == "hook" {
-            // hook is strictly fail-open: exit 0 with at most one stderr line
-            if !sc.ok || sc.session.is_empty() {
-                eprint_line("relembra hook: skipped (${sc.error_code})")
-                return
-            }
-            let budget: i64 = match flag_val(flags.clone(), "--budget") {
-                .Some(b) => std.num.parse_i64(b) catch { _ => 9500 },
-                .None => {
-                    match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
-                        .Some(eb) => if eb.is_empty() { 9500 } else { std.num.parse_i64(eb) catch { _ => 9500 } },
-                        .None => 9500,
-                    }
-                },
-            }
-            let st_only: i64 = if has_flag(flags.clone(), "--status-only") { 1 } else { 0 }
-            let r = store_sqlite3.cli_hook(sc.store_path, "", sc.session, sc.global, budget, st_only, jm)?
-            if r.code != 0 {
-                let msg = json_get_str(r.json, "message")
-                eprint_line("relembra hook: ${msg}")
-            }
             return
         }
 
