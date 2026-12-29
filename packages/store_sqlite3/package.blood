@@ -1,7 +1,7 @@
 Package {
     name: "store_sqlite3"
     version: "0.3.0"
-    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
     deps: [
         Dep {
             name: "core"
@@ -12,9 +12,9 @@ Package {
     ffi: Ffi {
         symbols: ["rb_sqlite_*"]
         common: Link {
-            c_sources: ["c/shim.c", "c/sys_workspace.c", "c/transfer.c"]
+            c_sources: ["c/db.c", "c/postgres.c", "c/shim.c", "c/sys_workspace.c", "c/transfer.c"]
             c_flags: ["-O2", "-Wall", "-Wextra", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_DQS=0"]
-            libs: ["sqlite3"]
+            libs: ["sqlite3", "dl"]
         }
     }
 }

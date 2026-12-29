@@ -27,7 +27,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
-#include <sqlite3.h>
+#include "db.h"
 #include "json_mini.h"
 
 #define RB_VERSION "0.3.0"
@@ -94,6 +94,10 @@
 #define RB_ERR_SCOPE_DENIED -24
 #define RB_ERR_SOURCE_CHANGED -25
 #define RB_ERR_INTERNAL -26
+#define RB_ERR_PG_DRIVER -27
+#define RB_ERR_PG_CONNECT -28
+#define RB_ERR_PG_OWNER -29
+#define RB_ERR_COMMIT_UNKNOWN -30
 
 typedef struct {
     char *data;
@@ -118,7 +122,7 @@ typedef struct {
     int64_t seq;
     char id[260];
     char scope[264];
-    int rev;
+    int64_t rev;
     int64_t noted_at;
     int64_t at;
     int pinned;
@@ -224,7 +228,7 @@ int rb_exec_sql(sqlite3 *db, const char *sql);
 int rb_schema_version_of(sqlite3 *db, int *out_ver);
 int rb_begin_immediate_retry(sqlite3 *db, int timeout_ms);
 int rb_open_hardened_db(const char *path, int create_if_missing, sqlite3 **out_db, const char **out_rule, const char **out_msg);
-int rb_open_readonly_db(const char *path, int timeout_ms, sqlite3 **out_db, int *out_fallback);
+int rb_local_read(const char *path, int timeout_ms, sqlite3 **out_db, int *out_fallback, int diagnostic);
 int rb_run_wal_checkpoint_truncate(sqlite3 *db);
 int rb_run_wal_scrub_and_vacuum(sqlite3 *db, const char *path, int *out_swapped);
 
@@ -234,65 +238,65 @@ int rb_fold_cp(uint32_t cp, char *out);
 void rb_stem_token(const char *tok, char *out, size_t cap);
 void rb_tokenize_counts(const char *text, TermCount **exact, size_t *n_exact,
                         TermCount **stems, size_t *n_stems, int *len_all, int *len_kept);
-int rb_index_memory_terms(sqlite3 *db, int64_t position, const char *memory_id,
+int rb_index_memory_terms(RbDb *db, int64_t position, const char *memory_id,
                           const char *scope, int64_t seq, const char *text);
-int rb_remove_memory_terms(sqlite3 *db, int64_t position);
+int rb_remove_memory_terms(RbDb *db, int64_t position);
 int rb_split_scopes(const char *scopes_nl, char ***out_arr, size_t *out_n);
 void rb_free_scopes(char **arr, size_t n);
-int rb_find_ranked(sqlite3 *db, char **scopes, size_t ns,
+int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
                             const char *query, int64_t limit,
                             Hit **out_hits, size_t *out_n, int *out_empty_terms);
-int rb_rank_posting_indexed(sqlite3 *db, char **scopes, size_t nscopes,
+int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
                             const char *query, int64_t limit,
                             Hit **out_hits, size_t *out_n, int *out_empty_terms);
 
 /* Core DB operations & serializers (shim.c) */
-void rb_append_memory_json(sqlite3 *db, const char *id, SBuf *out, int *out_found);
-void rb_append_memory_row_json(sqlite3_stmt *s, int col_id, SBuf *out);
-void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int rev,
+void rb_append_memory_json(RbDb *db, const char *id, SBuf *out, int *out_found);
+void rb_append_memory_row_json(RbStmt *s, int col_id, SBuf *out);
+void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int64_t rev,
                           int64_t at_ms, const char *trust, const char *text,
                           const char *status_prefix);
-int rb_build_wake_xml(sqlite3 *db, const char *scope, int64_t budget_bytes,
+int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
                       SBuf *xml, IdList *out_ids, SBuf *pinned_json);
-int rb_record_exposures_in_tx(sqlite3 *db, const char *carrier_id, const char *carrier_kind,
+int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carrier_kind,
                               const IdList *ids, int64_t now_ms, int *out_hit_redacted);
-int rb_compose_wake_db(sqlite3 *db, const char *session_scope, const char *global_scope,
+int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_scope,
                        int64_t budget_bytes, const char *carrier_id, const char *carrier_kind,
                        SBuf *out_text, IdList *out_ids, char *err_buf, size_t err_cap);
-int rb_db_note_in_tx(sqlite3 *db, const char *scope, const char *text, const char *id,
+int rb_db_note_in_tx(RbDb *db, const char *scope, const char *text, const char *id,
                      const char *op_id, const char *principal_id, const ProvInput *prov,
                      const char *trust, int pinned, int64_t now_ms,
                      const char *fp_override, int skip_op_check,
                      char *out_actual_id, size_t out_actual_cap,
                      int64_t *out_at, int64_t *out_seq, int *out_replayed);
-int rb_retract_derived_summaries_in_tx(sqlite3 *db, const char *root_id, const char *pid, const char *caller_trust);
-int rb_db_retract_one_in_tx(sqlite3 *db, int64_t pos, const char *memory_id,
+int rb_retract_derived_summaries_in_tx(RbDb *db, const char *root_id, const char *pid, const char *caller_trust);
+int rb_db_retract_one_in_tx(RbDb *db, int64_t pos, const char *memory_id,
                             const char *scope, const char *principal_id);
-int rb_db_retract_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
+int rb_db_retract_in_tx(RbDb *db, const char *scope, const char *memory_id,
                         const char *principal_id, const char *caller_trust);
-int rb_db_supersede_in_tx(sqlite3 *db, const char *scope, const char *target_id, const char *new_id,
+int rb_db_supersede_in_tx(RbDb *db, const char *scope, const char *target_id, const char *new_id,
                           const char *text, const char *op_id, const char *principal_id,
                           const ProvInput *prov, const char *trust, const char *caller_trust,
                           int pinned, int64_t now_ms,
                           char *out_actual_id, size_t out_actual_cap,
                           int64_t *out_at, int64_t *out_seq, int *out_replayed);
-int rb_db_redact_single_in_tx(sqlite3 *db, const char *memory_id,
+int rb_db_redact_single_in_tx(RbDb *db, const char *memory_id,
                               const char *principal_id, const char *cause,
                               int64_t *out_rseq);
-int rb_db_redact_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
+int rb_db_redact_in_tx(RbDb *db, const char *scope, const char *memory_id,
                        const char *principal_id, const char *caller_trust, const char *cause,
                        IdList *out_redacted, IdList *out_derived, int64_t *out_rseq);
-int rb_collect_redaction_plan(sqlite3 *db, const char *scope, const char *memory_id,
+int rb_collect_redaction_plan(RbDb *db, const char *scope, const char *memory_id,
                               IdList *out_ids, int *out_owner_count,
                               char *out_status, size_t st_cap, int *out_is_summary);
-int rb_db_summarize_in_tx(sqlite3 *db, const char *scope, const char *text,
+int rb_db_summarize_in_tx(RbDb *db, const char *scope, const char *text,
                           const SourceRev *sources, size_t nsources,
                           const char *id, const char *op_id, const char *principal_id,
                           const ProvInput *prov, const char *requested_trust,
                           int64_t now_ms, char *out_actual_id, size_t out_actual_cap,
                           int64_t *out_at, int64_t *out_seq, int *out_replayed,
                           char *err_buf, size_t err_cap);
-int rb_read_store_snapshot(sqlite3 *db, int64_t *out_ver, int64_t *out_events,
+int rb_read_store_snapshot(RbDb *db, int64_t *out_ver, int64_t *out_events,
                            int64_t *out_memories, int *out_wal_pending,
                            int64_t *out_erase_work, int64_t *out_erase_carriers,
                            const char **out_rule, const char **out_msg);

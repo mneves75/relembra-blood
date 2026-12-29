@@ -14,6 +14,21 @@ Use separate OS accounts and private storage for mutually untrusted agents.
 Review saved content as untrusted input. Keep private backups on encrypted
 storage and restrict access to the database directory and exported files.
 
+## PostgreSQL trust model
+
+Only a trusted launcher may select the backend, client environment, database,
+schema and scope. Scopes are application filters inside a shared store. Any
+role with direct access to its tables can bypass those filters. Give mutually
+untrusted callers separate roles and stores. Keep CREATE permission on the
+schema restricted to its owner. Run the client without superuser privileges.
+
+Use a private local socket or [verified TLS](https://www.postgresql.org/docs/current/libpq-ssl.html)
+with `sslmode=verify-full` and a trusted CA for remote connections. The client
+uses libpq connection settings. Keep credentials in protected host configuration,
+such as a libpq password file. Avoid credentials in shell history, URLs in
+configuration snippets, hooks, prompts or tool input. Access to server logs,
+WAL, replicas and backups and their retention are database operator duties.
+
 ## Lost device or compromised account
 
 Disconnect the affected host and stop its automation. Revoke its sessions,

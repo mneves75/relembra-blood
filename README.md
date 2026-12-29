@@ -1,6 +1,62 @@
 # relembra-blood
 
-Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI sharing Schema 6 SQLite interoperability with TypeScript `relembra`.
+Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI with native storage for SQLite schema 6 and PostgreSQL schema 4.
+
+## Native PostgreSQL
+
+SQLite remains the default. Set `RELEMBRA_BACKEND=postgres` and a
+`RELEMBRA_POSTGRES_URL` in the trusted launcher environment to use PostgreSQL
+for CLI and MCP memories. The binary uses the standard [libpq client](https://www.postgresql.org/docs/current/libpq.html)
+directly. There is no Node, Bun, TypeScript, psql subprocess, SQLite mirror or
+JSONL transfer in this path. A URL by itself leaves SQLite selected.
+
+Build from this checkout with Blood 0.0.25 and the system SQLite development
+files. A PostgreSQL client library is needed at runtime only for this backend
+(`libpq.so.5` on Linux, Homebrew libpq or PostgreSQL on macOS).
+
+```sh
+mkdir -p bin
+blood build relembra_cli.main --release -o bin/relembra
+
+# Local example with an existing database and a dedicated, non-superuser role.
+export RELEMBRA_BACKEND=postgres
+export RELEMBRA_POSTGRES_URL='postgresql:///memory_demo'
+export RELEMBRA_SCOPE=demo
+bin/relembra init --json
+bin/relembra note 'Café em Recife' --json
+bin/relembra find cafe --json
+bin/relembra check --json
+```
+
+- The default schema is `relembra`. Set `RELEMBRA_POSTGRES_SCHEMA` to use
+  another. Names use 1–63 lowercase ASCII letters, digits or underscores,
+  starting with a letter or underscore. The prefix `pg_` is reserved.
+- The role must own the schema and relations or be a member of their owning
+  role. Initial creation needs permission to create the schema. Use a
+  dedicated schema with no untrusted writers. The store supports PostgreSQL
+  schema versions 1–4, including migration to version 4. Back up existing
+  stores before upgrading. The CLI and the TypeScript adapter can share
+  version 4. Stop older clients during migrations.
+- `init` creates a missing store. Missing configuration, a connection failure,
+  a newer schema or a missing client library stops the operation. No command
+  switches to a local memory database after a PostgreSQL failure.
+- Start `bin/relembra mcp` with the same environment. The generated hook and
+  `mcp-config` preserve backend and schema without emitting the connection URL.
+  Supply the URL separately when starting the process. Git and bot handoff
+  records remain machine-local under `RELEMBRA_HOME`. The evaluation harness
+  also requires its own isolated SQLite store.
+- Writes use READ COMMITTED, the shared store lock and the PostgreSQL clock.
+  Read-only multi-query commands use a consistent snapshot. Retry a busy
+  operation when the competing transaction finishes. If a commit outcome is
+  unknown, verify the result and reuse the original `--op-id` for a retryable
+  write. PostgreSQL manages WAL, dead tuples, backups and replicas. Redaction
+  removes application-visible content and records pending erasures.
+
+Run `python3 scripts/postgres-e2e.py` as a non-root user with `pg_config`
+and PostgreSQL server tools installed. The test creates and stops its own
+private, socket-only cluster, uses an ordinary database role for the CLI
+and runs the binary with an empty executable search path. It never takes a
+database URL from the caller.
 
 ## Local handoff for bots without a checkout
 
@@ -47,8 +103,8 @@ Run `bun scripts/handoff-bot-e2e.ts` after building `bin/relembra`.
 - `packages/core`: `caps: []` — pure guard, pt-BR/en accent-folded tokenizer/stemmer, BM25 constants, CaMeL XML escaping, UTF-8 byte-safe slicing, `AGENT_INSTRUCTIONS_TEXT`, overlap/one-time audit helpers. Zero `.Net`, zero `.Fs`, zero `.Process`, zero FFI.
 - `packages/verify_models`: `caps: []`, `test_caps: []` — exhaustive BFS models using Blood `pkg/verify` (`MemoryLifecycle`, `ErasureOutbox`, `AuthorityFence`, `OpIdIdempotency`) plus 4 fail-first `verify.breaks` mutation gates.
 - `packages/mcp`: `caps: []` — Blood `pkg/mcp` (`jsonrpc 0.1.0`, `mcp 0.1.0`) 10-tool catalog, session, and line framer.
-- `apps/relembra`: `caps: [.Clock, .Env, .Fs, .Process, .Stdio]` — compiler-enforced zero `.Net`; builds a native CLI (`bin/relembra`).
-- `packages/store_sqlite3`: `caps: [.Clock, .Env, .Fs, .Process, .Stdio]`, granted `allow_ffi: true` for its native layer (`c/shim.c`, `c/sys_workspace.c`, `c/transfer.c` and local headers) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
+- `apps/relembra`: `caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]` — declares network access for PostgreSQL and builds a native CLI (`bin/relembra`).
+- `packages/store_sqlite3`: `caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]`, granted `allow_ffi: true` for its native layer (`c/db.c`, `c/postgres.c`, `c/shim.c`, `c/sys_workspace.c`, `c/transfer.c` and local headers) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
 
 Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression indexes (`memories_by_origin`), lacks `PRAGMA secure_delete = ON`, `PRAGMA data_version`, and `VACUUM INTO`, and defaults new files to `0644`.
 
@@ -90,7 +146,8 @@ bun test --preload "$preload" test/cli/mcp.test.ts test/cli/help.test.ts \
 bun eval/main.ts -- "$RELEMBRA_BINARY" --eval-candidate
 ```
 
-Expect six literal version mismatches in the unmodified CLI suite. The focused
+The original TypeScript suite expects a SQLite-only executable. Its binary inspection
+rejects the PostgreSQL store lock, and six cases check the TypeScript version. The focused
 rerun expects Blood's own version, `0.3.0`, without changing the executable.
 The help footer points to the TS CLI reference. This comparison covers the
 standalone CLI, stdio MCP tools and the local SQLite format. It does not
