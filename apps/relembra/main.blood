@@ -641,6 +641,58 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         }
         let cmd = args[start]
 
+        // M7: hook is strictly fail-open even on malformed/unknown flags (exit 0 + at most 1 stderr line).
+        if cmd == "hook" {
+            let h_budget: i64 = match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
+                .Some(eb) => if eb.is_empty() { 9500 } else { std.num.parse_i64(eb) catch { _ => 9500 } },
+                .None => 9500,
+            }
+            let h_status: i64 = 0
+            let h_bad = ""
+            let hi2 = start + 1
+            while hi2 < args.len() {
+                let ha = args[hi2]
+                if ha == "--json" {
+                    hi2 = hi2 + 1
+                    continue
+                }
+                if ha == "--status-only" {
+                    h_status = 1
+                    hi2 = hi2 + 1
+                    continue
+                }
+                if ha == "--budget" && hi2 + 1 < args.len() {
+                    h_budget = std.num.parse_i64(args[hi2 + 1]) catch { _ => 9500 }
+                    hi2 = hi2 + 2
+                    continue
+                }
+                if starts_at(ha, 0, "--budget=") {
+                    let bv = ha[9..ha.len()]
+                    h_budget = std.num.parse_i64(bv) catch { _ => 9500 }
+                    hi2 = hi2 + 1
+                    continue
+                }
+                h_bad = ha.clone()
+                break
+            }
+            if !h_bad.is_empty() {
+                eprint_line("relembra hook: skipped invalid argument ${h_bad}")
+                return
+            }
+            let hsc = get_scopes()?
+            if !hsc.ok || hsc.session.is_empty() {
+                eprint_line("relembra hook: skipped (${hsc.error_code})")
+                return
+            }
+            let hjm: i64 = if json_mode { 1 } else { 0 }
+            let hr = store_sqlite3.cli_hook(hsc.store_path, "", hsc.session, hsc.global, h_budget, h_status, hjm)?
+            if hr.code != 0 {
+                let hmsg = json_get_str(hr.json, "message")
+                eprint_line("relembra hook: ${hmsg}")
+            }
+            return
+        }
+
         if cmd == "help" {
             let topic = ""
             let ti = start + 1

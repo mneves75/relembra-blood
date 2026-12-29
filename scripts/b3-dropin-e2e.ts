@@ -457,7 +457,95 @@ sys.exit(rc)
   const tsCount = bChkData.memories;
   console.log(`PASS 9/9: live ~/.relembra read-only check (memories=${tsCount}, mtime unchanged)`);
 
-  console.log(JSON.stringify({ ok: true, passed: 9, total: 9, liveMemories: tsCount }));
+  // ------------------------------------------------------------------
+  // 10. Round-1 review regressions: C1 owner-redact import refusal, C2 concurrent redact, M4 float cursor, M7 hook fail-open
+  // ------------------------------------------------------------------
+  // C1: Import JSONL containing redact targeting owner memory AND agent memory with owner-trust derived summary
+  const c1Scope = "b3/c1";
+  const c1Store = join(work, "c1-store");
+  const c1Env = cleanEnv({ RELEMBRA_HOME: c1Store, RELEMBRA_SCOPE: c1Scope });
+  must(run(bloodBin, ["init"], { env: c1Env }).status === 0, "c1 init failed");
+  const c1Owner = run("python3", [ptyHelper, bloodBin, "note", "Owner protected sentinel_c1_owner", "--trust", "owner", "--json"], { env: c1Env });
+  must(c1Owner.status === 0, `c1 owner note failed: ${c1Owner.stdout}`);
+  const c1OwnerId = JSON.parse(c1Owner.stdout.slice(c1Owner.stdout.indexOf('{"ok":true'))).data.memory.id as string;
+  const c1Agent = run(bloodBin, ["note", "Agent base sentinel_c1_agent", "--json"], { env: c1Env });
+  must(c1Agent.status === 0, `c1 agent note failed: ${c1Agent.stdout}`);
+  const c1AgentId = JSON.parse(c1Agent.stdout).data.memory.id as string;
+  const c1Sum = run("python3", [ptyHelper, bloodBin, "summarize", "Owner derived summary sentinel_c1_sum", "--of", `${c1AgentId}@1`, "--trust", "owner", "--json"], { env: c1Env });
+  must(c1Sum.status === 0, `c1 owner summary failed: ${c1Sum.stdout}`);
+  const c1SumMem = JSON.parse(c1Sum.stdout.slice(c1Sum.stdout.indexOf('{"ok":true'))).data.memory;
+  const c1SumId = c1SumMem.id as string;
+  // Summarize properly clamps derived trust to min(source trusts) == agent; simulate a pre-existing owner-trust derived copy/summary to exercise C1's derived-tree guard.
+  must(c1SumMem.revision.provenance.trust === "agent", `expected summary trust clamped to agent, got ${c1SumMem.revision.provenance.trust}`);
+  const c1PromoteOwner = run("sqlite3", [join(c1Store, "relembra.db"), `UPDATE memories SET provenance = json_set(provenance, '$.trust', 'owner') WHERE id = '${c1SumId}';`]);
+  must(c1PromoteOwner.status === 0, `c1 sqlite3 setup failed: ${c1PromoteOwner.stderr}`);
+
+  for (const [label, targetId] of [["owner-root", c1OwnerId], ["agent-with-owner-summary", c1AgentId]] as const) {
+    const evilPath = join(work, `c1-${label}.jsonl`);
+    const lines = [
+      JSON.stringify({ export: "relembra", format: 1, relembra: "0.2.0", scopes: [c1Scope] }),
+      JSON.stringify({ format: 1, kind: "redact", seq: 99, memoryId: targetId, scope: c1Scope, cause: "request", principalId: "evil" }),
+    ].join("\n") + "\n";
+    writeFileSync(evilPath, lines, "utf8");
+    const impEvil = run(bloodBin, ["import", evilPath, "--json"], { env: c1Env });
+    must(impEvil.status !== 0 && impEvil.stdout.includes("above-ceiling"), `C1 ${label} redact import was not refused: status=${impEvil.status} out=${impEvil.stdout}`);
+  }
+  const c1Check = run(bloodBin, ["find", "sentinel_c1_owner", "--json"], { env: c1Env });
+  const c1SumCheck = run(bloodBin, ["find", "sentinel_c1_sum", "--json"], { env: c1Env });
+  must(c1Check.stdout.includes(c1OwnerId) && c1SumCheck.stdout.includes(c1SumId), "C1 refused import mutated owner memory or derived summary");
+
+  // C2: Concurrent writers survive alongside redact, and redacted canary disappears cleanly
+  const c2Scope = "b3/c2";
+  const c2Store = join(work, "c2-store");
+  const c2Env = cleanEnv({ RELEMBRA_HOME: c2Store, RELEMBRA_SCOPE: c2Scope });
+  must(run(bloodBin, ["init"], { env: c2Env }).status === 0, "c2 init failed");
+  const c2Target = run(bloodBin, ["note", "EraseMe canary_c2_gone_777", "--json"], { env: c2Env });
+  const c2TargetId = JSON.parse(c2Target.stdout).data.memory.id as string;
+  const concScript = `
+    import { spawnSync } from "node:child_process";
+    const [bin, target] = process.argv.slice(1);
+    const procs = Array.from({ length: 10 }, (_, i) =>
+      Bun.spawn([bin, "note", "Survivor_" + i + "_keep", "--json"], { stdout: "pipe", stderr: "pipe" })
+    );
+    const red = Bun.spawn([bin, "redact", target, "--json"], { stdout: "pipe", stderr: "pipe" });
+    await Promise.all([...procs.map((p) => p.exited), red.exited]);
+    const codes = await Promise.all(procs.map((p) => p.exited));
+    const redCode = await red.exited;
+    console.log(JSON.stringify({ codes, redCode }));
+  `;
+  const concRun = run("bun", ["-e", concScript, bloodBin, c2TargetId], { env: c2Env });
+  must(concRun.status === 0, `C2 concurrent script failed: ${concRun.stderr}`);
+  const concRes = JSON.parse(concRun.stdout);
+  must(concRes.redCode === 0 && concRes.codes.every((c: number) => c === 0), `C2 concurrent status unexpected: ${concRun.stdout}`);
+  const c2Count = run("sqlite3", [join(c2Store, "relembra.db"), "SELECT count(*) FROM memories WHERE text LIKE 'Survivor_%_keep' AND status='live';"]).stdout.trim();
+  must(Number(c2Count) === 10, `C2 concurrent writes lost during redact: got ${c2Count}/10`);
+  for (const sfx of ["", "-wal", "-shm"]) {
+    const f = join(c2Store, `relembra.db${sfx}`);
+    const check = run("sh", ["-c", `test -f "${f}" && LC_ALL=C grep -a -q "canary_c2_gone_777" "${f}" && echo LEAK || echo OK`]);
+    must(check.stdout.trim() === "OK", `C2 canary leaked in ${f}`);
+  }
+
+  // M4: Float cursor `s: 1.5` must be rejected by export --after
+  const hashFn = (s: string) => {
+    let h1 = 0x811c9dc5 >>> 0;
+    let h2 = 0x9e3779b1 >>> 0;
+    for (const b of Buffer.from(s, "utf8")) {
+      h1 = Math.imul((h1 ^ b) >>> 0, 0x01000193) >>> 0;
+      h2 = Math.imul((h2 ^ b) >>> 0, 0x85ebca6b) >>> 0;
+      h2 = ((h2 << 13) | (h2 >>> 19)) >>> 0;
+    }
+    return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+  };
+  const floatCur = "rlmc1_" + Buffer.from(JSON.stringify({ v: 1, s: 1.5, h: hashFn(c2Scope) })).toString("base64url");
+  const m4Out = run(bloodBin, ["export", "--after", floatCur, "--json"], { env: c2Env });
+  must(m4Out.status !== 0, `M4 float cursor should be refused: ${m4Out.stdout}`);
+
+  // M7: hook --unknown-flag must fail open with exit 0
+  const m7Out = run(bloodBin, ["hook", "--unknown-flag"], { env: c2Env });
+  must(m7Out.status === 0, `M7 hook --unknown-flag exited ${m7Out.status}: ${m7Out.stderr}`);
+  console.log("PASS 10/10: Round-1 regressions (C1, C2, M4, M7)");
+
+  console.log(JSON.stringify({ ok: true, passed: 10, total: 10, liveMemories: tsCount }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

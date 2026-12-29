@@ -204,6 +204,7 @@ int rb_json_obj_has_dup_keys(const char *text);
 void rb_id_list_free(IdList *l);
 int rb_id_list_has(const IdList *l, const char *id);
 int rb_id_list_push(IdList *l, const char *id);
+void rb_id_list_remove(IdList *l, const char *id);
 
 /* Filesystem & DB lifecycle (shim.c) */
 int rb_check_single_owner_file(const char *path, int required, const char **out_rule);
@@ -253,6 +254,7 @@ int rb_db_note_in_tx(sqlite3 *db, const char *scope, const char *text, const cha
                      const char *fp_override, int skip_op_check,
                      char *out_actual_id, size_t out_actual_cap,
                      int64_t *out_at, int64_t *out_seq, int *out_replayed);
+int rb_retract_derived_summaries_in_tx(sqlite3 *db, const char *root_id, const char *pid, const char *caller_trust);
 int rb_db_retract_one_in_tx(sqlite3 *db, int64_t pos, const char *memory_id,
                             const char *scope, const char *principal_id);
 int rb_db_retract_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
@@ -267,7 +269,7 @@ int rb_db_redact_single_in_tx(sqlite3 *db, const char *memory_id,
                               const char *principal_id, const char *cause,
                               int64_t *out_rseq);
 int rb_db_redact_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
-                       const char *principal_id, const char *cause,
+                       const char *principal_id, const char *caller_trust, const char *cause,
                        IdList *out_redacted, IdList *out_derived, int64_t *out_rseq);
 int rb_collect_redaction_plan(sqlite3 *db, const char *scope, const char *memory_id,
                               IdList *out_ids, int *out_owner_count,

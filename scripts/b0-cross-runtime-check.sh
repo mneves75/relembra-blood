@@ -89,7 +89,7 @@ echo "$CHECK4" | grep -q '"integrity":"ok"' || { echo "FAIL: integrity after red
 echo "$CHECK4" | grep -q '"walScrubPending":false' || { echo "FAIL: walScrubPending true: $CHECK4"; exit 1; }
 
 echo "=== 6. Schema 3 -> 6 migration backfill ==="
-mkdir -p "$WORK/v3"
+mkdir -m 700 -p "$WORK/v3"
 sqlite3 "$WORK/v3/relembra.db" <<'SQL'
 CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL) STRICT;
 INSERT INTO schema_version VALUES (1, 1700000000000), (2, 1700000000000), (3, 1700000000000);

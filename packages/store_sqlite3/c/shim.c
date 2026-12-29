@@ -611,6 +611,16 @@ int rb_id_list_push(IdList *l, const char *id) {
     l->items[l->len++] = cp;
     return RB_OK;
 }
+void rb_id_list_remove(IdList *l, const char *id) {
+    for (size_t i = 0; i < l->len; i++) {
+        if (strcmp(l->items[i], id) == 0) {
+            free(l->items[i]);
+            for (size_t j = i + 1; j < l->len; j++) l->items[j - 1] = l->items[j];
+            l->len--;
+            return;
+        }
+    }
+}
 
 /* ---- Filesystem & SQLite lifecycle ---- */
 
@@ -807,6 +817,7 @@ static int apply_migrations(sqlite3 *db) {
 
 int rb_open_hardened_db(const char *path, int create_if_missing, sqlite3 **out_db, const char **out_rule, const char **out_msg) {
     *out_db = NULL;
+    if (rb_check_store_home_dir(path, out_rule, out_msg) != RB_OK) return RB_ERR_SECURITY;
     int rc = create_if_missing ? rb_create_owner_only(path, out_rule) : rb_check_owner_only(path, 1, out_rule);
     if (rc != RB_OK) { if (out_msg) *out_msg = "store file security check failed"; return rc; }
     sqlite3 *db = NULL;
@@ -846,6 +857,32 @@ int rb_open_hardened_db(const char *path, int create_if_missing, sqlite3 **out_d
     if (rc != RB_OK) { sqlite3_close(db); return rc; }
     rc = rb_check_owner_only(path, 1, out_rule);
     if (rc != RB_OK) { sqlite3_close(db); return rc; }
+    /* Cooperatively scrub pending WAL redactions on open (SQLite-coordinated, no file rename). */
+    sqlite3_stmt *sc = NULL; int64_t s_red = 0, s_scr = 0;
+    if (sqlite3_prepare_v2(db, "SELECT redacted, scrubbed FROM wal_scrub WHERE id = 1", -1, &sc, NULL) == SQLITE_OK) {
+        if (sqlite3_step(sc) == SQLITE_ROW) {
+            s_red = sqlite3_column_int64(sc, 0);
+            s_scr = sqlite3_column_int64(sc, 1);
+        }
+        sqlite3_finalize(sc);
+    }
+    if (s_red > s_scr) {
+        if (rb_run_wal_checkpoint_truncate(db) == RB_OK && rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) == RB_OK) {
+            if (sqlite3_prepare_v2(db, "UPDATE wal_scrub SET scrubbed = max(scrubbed, ?) WHERE id = 1", -1, &sc, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(sc, 1, s_red);
+                if (sqlite3_step(sc) == SQLITE_DONE) {
+                    sqlite3_finalize(sc);
+                    if (rb_exec_sql(db, "COMMIT") == SQLITE_OK) rb_run_wal_checkpoint_truncate(db);
+                    else rb_exec_sql(db, "ROLLBACK");
+                } else {
+                    sqlite3_finalize(sc);
+                    rb_exec_sql(db, "ROLLBACK");
+                }
+            } else {
+                rb_exec_sql(db, "ROLLBACK");
+            }
+        }
+    }
     *out_db = db;
     return RB_OK;
 }
@@ -862,6 +899,8 @@ static int wal_in_header(const char *path) {
 int rb_open_readonly_db(const char *path, int timeout_ms, sqlite3 **out_db, int *out_fallback) {
     *out_db = NULL;
     if (out_fallback) *out_fallback = 0;
+    const char *drule = NULL, *dmsg = NULL;
+    if (rb_check_store_home_dir(path, &drule, &dmsg) != RB_OK) return RB_ERR_SECURITY;
     struct stat st;
     if (lstat(path, &st) != 0) { if (out_fallback) *out_fallback = 1; return RB_ERR_NO_STORE; }
     const char *rule = NULL;
@@ -937,47 +976,58 @@ int rb_run_wal_checkpoint_truncate(sqlite3 *db) {
 }
 
 int rb_run_wal_scrub_and_vacuum(sqlite3 *db, const char *path, int *out_swapped) {
+    (void)path;
     if (out_swapped) *out_swapped = 0;
-    sqlite3_stmt *s = NULL; int64_t red_before = 0;
-    if (sqlite3_prepare_v2(db, "SELECT redacted FROM wal_scrub WHERE id = 1", -1, &s, NULL) == SQLITE_OK) {
-        if (sqlite3_step(s) == SQLITE_ROW) red_before = sqlite3_column_int64(s, 0);
+    sqlite3_stmt *s = NULL;
+    int64_t red_before = 0;
+    int st = SQLITE_ERROR;
+    if (sqlite3_prepare_v2(db, "SELECT redacted FROM wal_scrub WHERE id = 1", -1, &s, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
+    }
+    st = sqlite3_step(s);
+    if (st == SQLITE_ROW) {
+        red_before = sqlite3_column_int64(s, 0);
+    }
+    sqlite3_finalize(s);
+    if (st != SQLITE_ROW) {
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
+    }
+
+    if (sqlite3_prepare_v2(db, "PRAGMA data_version", -1, &s, NULL) == SQLITE_OK) {
+        (void)sqlite3_step(s);
         sqlite3_finalize(s);
     }
-    if (sqlite3_prepare_v2(db, "PRAGMA data_version", -1, &s, NULL) == SQLITE_OK) { sqlite3_step(s); sqlite3_finalize(s); }
-    if (rb_run_wal_checkpoint_truncate(db) == RB_OK) {
-        if (sqlite3_prepare_v2(db, "UPDATE wal_scrub SET scrubbed = max(scrubbed, ?) WHERE id = 1", -1, &s, NULL) == SQLITE_OK) {
-            sqlite3_bind_int64(s, 1, red_before); sqlite3_step(s); sqlite3_finalize(s);
-        }
-        rb_run_wal_checkpoint_truncate(db);
+
+    /* Strictly SQLite-coordinated maintenance: never unlink -wal/-shm or rename over a live DB. */
+    if (rb_run_wal_checkpoint_truncate(db) != RB_OK) {
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
     }
-    size_t plen = strlen(path);
-    char *tmp_path = malloc(plen + 32), *wal_path = malloc(plen + 16), *shm_path = malloc(plen + 16);
-    int swapped = 0;
-    if (tmp_path && wal_path && shm_path) {
-        snprintf(tmp_path, plen + 32, "%s.vacuum.%d", path, (int)getpid());
-        snprintf(wal_path, plen + 16, "%s-wal", path);
-        snprintf(shm_path, plen + 16, "%s-shm", path);
-        unlink(tmp_path);
-        mode_t old_mask = umask(0077);
-        int vrc = SQLITE_ERROR;
-        if (sqlite3_prepare_v2(db, "VACUUM INTO ?", -1, &s, NULL) == SQLITE_OK) {
-            sqlite3_bind_text(s, 1, tmp_path, -1, SQLITE_TRANSIENT);
-            vrc = sqlite3_step(s); sqlite3_finalize(s);
-        }
-        umask(old_mask);
-        if (vrc == SQLITE_DONE) {
-            chmod(tmp_path, 0600);
-            sqlite3_close(db); db = NULL;
-            unlink(wal_path); unlink(shm_path);
-            if (rename(tmp_path, path) == 0) { chmod(path, 0600); swapped = 1; }
-            else unlink(tmp_path);
-        } else {
-            unlink(tmp_path);
-        }
+    if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
     }
-    free(tmp_path); free(wal_path); free(shm_path);
-    if (db) sqlite3_close(db);
-    if (out_swapped) *out_swapped = swapped;
+    if (sqlite3_prepare_v2(db, "UPDATE wal_scrub SET scrubbed = max(scrubbed, ?) WHERE id = 1", -1, &s, NULL) != SQLITE_OK) {
+        rb_exec_sql(db, "ROLLBACK");
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
+    }
+    sqlite3_bind_int64(s, 1, red_before);
+    st = sqlite3_step(s);
+    sqlite3_finalize(s);
+    if (st != SQLITE_DONE || rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
+        rb_exec_sql(db, "ROLLBACK");
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
+    }
+    if (rb_run_wal_checkpoint_truncate(db) != RB_OK) {
+        sqlite3_close(db);
+        return RB_ERR_WAL_SCRUB;
+    }
+    sqlite3_close(db);
+    if (out_swapped) *out_swapped = 1;
     return RB_OK;
 }
 
@@ -1106,22 +1156,28 @@ int rb_remove_memory_terms(sqlite3 *db, int64_t position) {
     sqlite3_stmt *s = NULL; char scope[264] = {0}; int la = 0, lk = 0, found = 0;
     if (sqlite3_prepare_v2(db, "SELECT scope, length_all, length_kept FROM term_docs WHERE position = ?", -1, &s, NULL) != SQLITE_OK) return RB_ERR_SQLITE;
     sqlite3_bind_int64(s, 1, position);
-    if (sqlite3_step(s) == SQLITE_ROW) {
+    int st = sqlite3_step(s);
+    if (st == SQLITE_ROW) {
         const unsigned char *sc = sqlite3_column_text(s, 0);
         if (sc) snprintf(scope, sizeof(scope), "%s", (const char *)sc);
         la = sqlite3_column_int(s, 1); lk = sqlite3_column_int(s, 2); found = 1;
     }
     sqlite3_finalize(s);
+    if (st != SQLITE_ROW && st != SQLITE_DONE) return RB_ERR_SQLITE;
     if (!found) return RB_OK;
-    if (sqlite3_prepare_v2(db, "DELETE FROM term_postings WHERE position = ?", -1, &s, NULL) == SQLITE_OK) { sqlite3_bind_int64(s, 1, position); sqlite3_step(s); sqlite3_finalize(s); }
-    if (sqlite3_prepare_v2(db, "DELETE FROM term_docs WHERE position = ?", -1, &s, NULL) == SQLITE_OK) { sqlite3_bind_int64(s, 1, position); sqlite3_step(s); sqlite3_finalize(s); }
-    if (sqlite3_prepare_v2(db, "UPDATE term_scopes SET memories = memories - 1, length_all = length_all - ?, length_kept = length_kept - ? WHERE scope = ?", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_int(s, 1, la); sqlite3_bind_int(s, 2, lk); sqlite3_bind_text(s, 3, scope, -1, SQLITE_TRANSIENT);
-        sqlite3_step(s); sqlite3_finalize(s);
-    }
-    if (sqlite3_prepare_v2(db, "DELETE FROM term_scopes WHERE scope = ? AND memories <= 0", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT); sqlite3_step(s); sqlite3_finalize(s);
-    }
+    if (sqlite3_prepare_v2(db, "DELETE FROM term_postings WHERE position = ?", -1, &s, NULL) != SQLITE_OK) return RB_ERR_SQLITE;
+    sqlite3_bind_int64(s, 1, position); st = sqlite3_step(s); sqlite3_finalize(s);
+    if (st != SQLITE_DONE) return RB_ERR_SQLITE;
+    if (sqlite3_prepare_v2(db, "DELETE FROM term_docs WHERE position = ?", -1, &s, NULL) != SQLITE_OK) return RB_ERR_SQLITE;
+    sqlite3_bind_int64(s, 1, position); st = sqlite3_step(s); sqlite3_finalize(s);
+    if (st != SQLITE_DONE) return RB_ERR_SQLITE;
+    if (sqlite3_prepare_v2(db, "UPDATE term_scopes SET memories = memories - 1, length_all = length_all - ?, length_kept = length_kept - ? WHERE scope = ?", -1, &s, NULL) != SQLITE_OK) return RB_ERR_SQLITE;
+    sqlite3_bind_int(s, 1, la); sqlite3_bind_int(s, 2, lk); sqlite3_bind_text(s, 3, scope, -1, SQLITE_TRANSIENT);
+    st = sqlite3_step(s); sqlite3_finalize(s);
+    if (st != SQLITE_DONE) return RB_ERR_SQLITE;
+    if (sqlite3_prepare_v2(db, "DELETE FROM term_scopes WHERE scope = ? AND memories <= 0", -1, &s, NULL) != SQLITE_OK) return RB_ERR_SQLITE;
+    sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT); st = sqlite3_step(s); sqlite3_finalize(s);
+    if (st != SQLITE_DONE) return RB_ERR_SQLITE;
     return RB_OK;
 }
 
@@ -1418,7 +1474,7 @@ int rb_db_retract_one_in_tx(sqlite3 *db, int64_t pos, const char *memory_id,
 
 typedef struct { int64_t pos; char *id; char *scope; } DerivedRetract;
 
-static int retract_derived_summaries_in_tx(sqlite3 *db, const char *root_id, const char *pid, const char *caller_trust) {
+int rb_retract_derived_summaries_in_tx(sqlite3 *db, const char *root_id, const char *pid, const char *caller_trust) {
     IdList seen = {0}; DerivedRetract *list = NULL; size_t nr = 0, capr = 0;
     int crank = rb_trust_rank(caller_trust);
     int rc = rb_id_list_push(&seen, root_id); if (rc != RB_OK) return rc;
@@ -1475,7 +1531,7 @@ int rb_db_retract_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
     if (strcmp(st, "retracted") == 0) return RB_OK; /* idempotent */
     if (strcmp(st, "live") != 0) return RB_ERR_STATE;
     if (rb_trust_rank(caller_trust) < rb_trust_rank(ttrust)) return RB_ERR_SECURITY;
-    int rc = retract_derived_summaries_in_tx(db, memory_id, principal_id, caller_trust);
+    int rc = rb_retract_derived_summaries_in_tx(db, memory_id, principal_id, caller_trust);
     if (rc != RB_OK) return rc;
     return rb_db_retract_one_in_tx(db, pos, memory_id, scope, principal_id);
 }
@@ -1521,7 +1577,7 @@ int rb_db_supersede_in_tx(sqlite3 *db, const char *scope, const char *target_id,
     if (is_sum) return RB_ERR_SUMMARY_SUP;
     if (rb_trust_rank(caller_trust) < rb_trust_rank(ttrust)) return RB_ERR_SECURITY;
 
-    int rc = retract_derived_summaries_in_tx(db, target_id, pid, caller_trust);
+    int rc = rb_retract_derived_summaries_in_tx(db, target_id, pid, caller_trust);
     if (rc != RB_OK) return rc;
     rc = rb_db_note_in_tx(db, scope, text, new_id, op_id, pid, prov, trust, pinned, now_ms, sup_fp, 1, out_actual_id, out_actual_cap, out_at, out_seq, out_replayed);
     if (rc != RB_OK) return rc;
@@ -1644,30 +1700,43 @@ int rb_db_redact_single_in_tx(sqlite3 *db, const char *memory_id,
 
     /* Collect exposures into erasure_outbox + erasure_pending */
     SBuf carr; rb_sb_init(&carr); rb_sb_putc(&carr, '['); int cfirst = 1;
-    if (sqlite3_prepare_v2(db, "SELECT carrier_id, carrier_kind FROM exposures WHERE memory_id = ? ORDER BY carrier_id", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(s, 1, memory_id, -1, SQLITE_TRANSIENT);
-        while (sqlite3_step(s) == SQLITE_ROW) {
-            const char *cid = (const char *)sqlite3_column_text(s, 0);
-            const char *ck = (const char *)sqlite3_column_text(s, 1);
-            if (!cid || !ck) continue;
-            if (!cfirst) rb_sb_putc(&carr, ',');
-            cfirst = 0;
-            rb_sb_puts(&carr, "{\"id\":"); rb_sb_json_str(&carr, cid);
-            rb_sb_puts(&carr, ",\"kind\":"); rb_sb_json_str(&carr, ck); rb_sb_putc(&carr, '}');
-            sqlite3_stmt *ep = NULL;
-            if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO erasure_pending (seq, carrier_id, carrier_kind) VALUES (?, ?, ?)", -1, &ep, NULL) == SQLITE_OK) {
-                sqlite3_bind_int64(ep, 1, rseq); sqlite3_bind_text(ep, 2, cid, -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(ep, 3, ck, -1, SQLITE_TRANSIENT); sqlite3_step(ep); sqlite3_finalize(ep);
-            }
+    if (sqlite3_prepare_v2(db, "SELECT carrier_id, carrier_kind FROM exposures WHERE memory_id = ? ORDER BY carrier_id", -1, &s, NULL) != SQLITE_OK) {
+        rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup;
+    }
+    sqlite3_bind_text(s, 1, memory_id, -1, SQLITE_TRANSIENT);
+    int exp_step;
+    while ((exp_step = sqlite3_step(s)) == SQLITE_ROW) {
+        const char *cid = (const char *)sqlite3_column_text(s, 0);
+        const char *ck = (const char *)sqlite3_column_text(s, 1);
+        if (!cid || !ck) continue;
+        if (!cfirst) rb_sb_putc(&carr, ',');
+        cfirst = 0;
+        rb_sb_puts(&carr, "{\"id\":"); rb_sb_json_str(&carr, cid);
+        rb_sb_puts(&carr, ",\"kind\":"); rb_sb_json_str(&carr, ck); rb_sb_putc(&carr, '}');
+        sqlite3_stmt *ep = NULL;
+        if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO erasure_pending (seq, carrier_id, carrier_kind) VALUES (?, ?, ?)", -1, &ep, NULL) != SQLITE_OK) {
+            sqlite3_finalize(s); rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup;
         }
-        sqlite3_finalize(s);
+        sqlite3_bind_int64(ep, 1, rseq); sqlite3_bind_text(ep, 2, cid, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(ep, 3, ck, -1, SQLITE_TRANSIENT);
+        int ep_st = sqlite3_step(ep);
+        sqlite3_finalize(ep);
+        if (ep_st != SQLITE_DONE) {
+            sqlite3_finalize(s); rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup;
+        }
     }
+    sqlite3_finalize(s);
+    if (exp_step != SQLITE_DONE) { rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup; }
     rb_sb_putc(&carr, ']');
-    if (sqlite3_prepare_v2(db, "INSERT INTO erasure_outbox (seq, memory_id, carriers) VALUES (?, ?, ?)", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_int64(s, 1, rseq); sqlite3_bind_text(s, 2, memory_id, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text(s, 3, carr.data, -1, SQLITE_TRANSIENT); sqlite3_step(s); sqlite3_finalize(s);
+    if (sqlite3_prepare_v2(db, "INSERT INTO erasure_outbox (seq, memory_id, carriers) VALUES (?, ?, ?)", -1, &s, NULL) != SQLITE_OK) {
+        rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup;
     }
+    sqlite3_bind_int64(s, 1, rseq); sqlite3_bind_text(s, 2, memory_id, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(s, 3, carr.data, -1, SQLITE_TRANSIENT);
+    urc = sqlite3_step(s);
+    sqlite3_finalize(s);
     rb_sb_free(&carr);
+    if (urc != SQLITE_DONE) { rc = RB_ERR_SQLITE; goto redact_cleanup; }
 
     if (sqlite3_prepare_v2(db, "DELETE FROM memories WHERE position = ?", -1, &s, NULL) != SQLITE_OK) { rc = RB_ERR_SQLITE; goto redact_cleanup; }
     sqlite3_bind_int64(s, 1, pos); urc = sqlite3_step(s); sqlite3_finalize(s);
@@ -1734,11 +1803,16 @@ int rb_collect_redaction_plan(sqlite3 *db, const char *scope, const char *memory
 }
 
 int rb_db_redact_in_tx(sqlite3 *db, const char *scope, const char *memory_id,
-                       const char *principal_id, const char *cause,
+                       const char *principal_id, const char *caller_trust, const char *cause,
                        IdList *out_redacted, IdList *out_derived, int64_t *out_rseq) {
     IdList list = {0};
-    int rc = rb_collect_redaction_plan(db, scope, memory_id, &list, NULL, NULL, 0, NULL);
+    int owners = 0;
+    int rc = rb_collect_redaction_plan(db, scope, memory_id, &list, &owners, NULL, 0, NULL);
     if (rc != RB_OK) { rb_id_list_free(&list); return rc; }
+    if (owners > 0 && rb_trust_rank(caller_trust) < rb_trust_rank("owner")) {
+        rb_id_list_free(&list);
+        return RB_ERR_SCOPE_DENIED;
+    }
     for (size_t i = 0; i < list.len; i++) {
         int64_t seq = 0;
         rc = rb_db_redact_single_in_tx(db, list.items[i], principal_id, i == 0 ? cause : "source", &seq);
@@ -2030,12 +2104,17 @@ int rb_compose_wake_db(sqlite3 *db, const char *session_scope, const char *globa
     }
 
     if (carrier_id && carrier_id[0] && needs_exposure_write(db, carrier_id, out_ids)) {
-        if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) == RB_OK) {
-            int hit_red = 0;
-            if (rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red) == RB_OK && !hit_red)
-                rb_exec_sql(db, "COMMIT");
-            else rb_exec_sql(db, "ROLLBACK");
+        if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
+            rb_sb_free(out_text);
+            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "could not record exposure");
+        }
+        int hit_red = 0;
+        int erc = rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red);
+        if (erc != RB_OK || hit_red || rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
+            rb_exec_sql(db, "ROLLBACK");
+            rb_sb_free(out_text);
             if (hit_red) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
+            return (int)rb_write_cli_err(err_buf, err_cap, erc != RB_OK ? erc : RB_ERR_SQLITE, "store", NULL, "failed to record exposure");
         }
     }
     return RB_OK;
@@ -2073,15 +2152,18 @@ int rb_read_store_snapshot(sqlite3 *db, int64_t *out_ver, int64_t *out_events,
         const char *body = (const char *)sqlite3_column_text(s, 0);
         JVal *p = NULL;
         if (!body || rb_parse_strict_json(body, &p) != 0 || !p || p->kind != J_OBJ) {
-            j_free(p); sqlite3_finalize(s);
-            if (out_rule) *out_rule = "event-json"; if (out_msg) *out_msg = "an event is not valid JSON";
+            j_free(p);
+            sqlite3_finalize(s);
+            if (out_rule) { *out_rule = "event-json"; }
+            if (out_msg) { *out_msg = "an event is not valid JSON"; }
             return RB_ERR_INTEGRITY;
         }
         int64_t fmt = j_num(p, "format", -1);
         j_free(p);
         if (fmt < 1 || fmt > RB_PROMOTE_FORMAT) {
             sqlite3_finalize(s);
-            if (out_rule) *out_rule = "event-format"; if (out_msg) *out_msg = "an event has an unknown format";
+            if (out_rule) { *out_rule = "event-format"; }
+            if (out_msg) { *out_msg = "an event has an unknown format"; }
             return RB_ERR_INTEGRITY;
         }
         ev_cnt++;
@@ -2523,21 +2605,28 @@ int64_t rb_sqlite_cli_redact(const char *path, const char *scope, const char *me
     rc = rb_collect_redaction_plan(db, scope, memory_id, &plan, &owners, NULL, 0, NULL);
     rb_id_list_free(&plan);
     if (rc != RB_OK) { sqlite3_close(db); return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "memory not found"); }
+    const char *ctrust = "agent";
     if (owners > 0) {
         SBuf pl; rb_sb_init(&pl); rb_sb_puts(&pl, "redact: "); rb_sb_puts(&pl, memory_id);
         int crc = rb_confirm_owner_prompt(pl.data, err_buf, err_cap);
         rb_sb_free(&pl);
         if (crc != RB_OK) { sqlite3_close(db); return crc; }
+        ctrust = "owner";
     }
     if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) { sqlite3_close(db); return rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "store busy"); }
     char pid[64]; snprintf(pid, sizeof(pid), "uid-%lu", (unsigned long)getuid());
     IdList red = {0}, der = {0}; int64_t rseq = 0;
-    rc = rb_db_redact_in_tx(db, scope, memory_id, pid, "request", &red, &der, &rseq);
+    rc = rb_db_redact_in_tx(db, scope, memory_id, pid, ctrust, "request", &red, &der, &rseq);
     if (rc != RB_OK || rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
         rb_exec_sql(db, "ROLLBACK"); sqlite3_close(db); rb_id_list_free(&red); rb_id_list_free(&der);
         return rb_write_cli_err(err_buf, err_cap, rc != RB_OK ? rc : RB_ERR_SQLITE, rb_rc_to_code(rc != RB_OK ? rc : RB_ERR_SQLITE), NULL, "redact failed");
     }
-    int sw = 0; rb_run_wal_scrub_and_vacuum(db, path, &sw);
+    int sw = 0;
+    int src = rb_run_wal_scrub_and_vacuum(db, path, &sw);
+    if (src != RB_OK) {
+        rb_id_list_free(&red); rb_id_list_free(&der);
+        return rb_write_cli_err(err_buf, err_cap, src, "wal-scrub", NULL, "redaction committed, but WAL scrub remains pending");
+    }
     if (json_mode) {
         SBuf out; rb_sb_init(&out); rb_sb_puts(&out, "{\"redacted\":[");
         for (size_t i = 0; i < red.len; i++) { if (i > 0) rb_sb_putc(&out, ','); rb_sb_json_str(&out, red.items[i]); }
@@ -2721,34 +2810,66 @@ int64_t rb_sqlite_cli_sweep(const char *path, const char *scope, int64_t max_age
     int rc = rb_open_hardened_db(path, 0, &db, &r, &m);
     if (rc != RB_OK) return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed");
     sqlite3_stmt *s = NULL; IdList roots = {0}; int owners = 0;
-    if (sqlite3_prepare_v2(db, "SELECT id, provenance FROM memories WHERE scope = ? AND noted_at < ?", -1, &s, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT); sqlite3_bind_int64(s, 2, cutoff);
-        while (sqlite3_step(s) == SQLITE_ROW) {
-            const char *id = (const char *)sqlite3_column_text(s, 0);
-            if (id) { rb_id_list_push(&roots, id); char tr[16]; rb_extract_trust((const char *)sqlite3_column_text(s, 1), tr, sizeof(tr)); if (strcmp(tr, "owner") == 0) owners++; }
-        }
-        sqlite3_finalize(s);
+    if (sqlite3_prepare_v2(db, "SELECT id FROM memories WHERE scope = ? AND noted_at < ?", -1, &s, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        return rb_write_cli_err(err_buf, err_cap, RB_ERR_SQLITE, "store", NULL, "sweep query failed");
     }
+    sqlite3_bind_text(s, 1, scope, -1, SQLITE_TRANSIENT); sqlite3_bind_int64(s, 2, cutoff);
+    int sstep;
+    while ((sstep = sqlite3_step(s)) == SQLITE_ROW) {
+        const char *id = (const char *)sqlite3_column_text(s, 0);
+        if (id) rb_id_list_push(&roots, id);
+    }
+    sqlite3_finalize(s);
+    if (sstep != SQLITE_DONE) {
+        rb_id_list_free(&roots); sqlite3_close(db);
+        return rb_write_cli_err(err_buf, err_cap, RB_ERR_SQLITE, "store", NULL, "sweep scan failed");
+    }
+    /* Count owner-trust memories across roots AND all derived summaries/copies before prompting. */
+    for (size_t i = 0; i < roots.len; i++) {
+        IdList pl_ids = {0}; int ro = 0;
+        int prc = rb_collect_redaction_plan(db, scope, roots.items[i], &pl_ids, &ro, NULL, 0, NULL);
+        rb_id_list_free(&pl_ids);
+        if (prc == RB_OK) owners += ro;
+        else if (prc != RB_ERR_NOT_FOUND) {
+            rb_id_list_free(&roots); sqlite3_close(db);
+            return rb_write_cli_err(err_buf, err_cap, prc, rb_rc_to_code(prc), NULL, "sweep preview failed");
+        }
+    }
+    const char *ctrust = "agent";
     if (owners > 0) {
         SBuf pl; rb_sb_init(&pl); rb_sb_puts(&pl, "sweep: redact memories older than "); rb_sb_i64(&pl, max_age_days); rb_sb_puts(&pl, " days");
         int crc = rb_confirm_owner_prompt(pl.data, err_buf, err_cap);
         rb_sb_free(&pl);
         if (crc != RB_OK) { rb_id_list_free(&roots); sqlite3_close(db); return crc; }
+        ctrust = "owner";
     }
     IdList red = {0}, der = {0};
     if (roots.len > 0) {
         if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) { rb_id_list_free(&roots); sqlite3_close(db); return rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "store busy"); }
         char pid[64]; snprintf(pid, sizeof(pid), "uid-%lu", (unsigned long)getuid());
         for (size_t i = 0; i < roots.len; i++) {
-            IdList check_l = {0};
-            if (rb_collect_redaction_plan(db, scope, roots.items[i], &check_l, NULL, NULL, 0, NULL) == RB_OK) {
-                int64_t rseq = 0;
-                rb_db_redact_in_tx(db, scope, roots.items[i], pid, "retention", &red, &der, &rseq);
+            int64_t rseq = 0;
+            int rrc = rb_db_redact_in_tx(db, scope, roots.items[i], pid, ctrust, "retention", &red, &der, &rseq);
+            if (rrc == RB_ERR_NOT_FOUND) continue; /* already redacted as derived from an earlier root */
+            if (rrc != RB_OK) {
+                rb_exec_sql(db, "ROLLBACK"); sqlite3_close(db);
+                rb_id_list_free(&roots); rb_id_list_free(&red); rb_id_list_free(&der);
+                return rb_write_cli_err(err_buf, err_cap, rrc, rb_rc_to_code(rrc),
+                                        rrc == RB_ERR_SCOPE_DENIED ? "above-ceiling" : NULL, "sweep failed");
             }
-            rb_id_list_free(&check_l);
         }
-        rb_exec_sql(db, "COMMIT");
-        int sw = 0; rb_run_wal_scrub_and_vacuum(db, path, &sw);
+        if (rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
+            rb_exec_sql(db, "ROLLBACK"); sqlite3_close(db);
+            rb_id_list_free(&roots); rb_id_list_free(&red); rb_id_list_free(&der);
+            return rb_write_cli_err(err_buf, err_cap, RB_ERR_SQLITE, "store", NULL, "sweep commit failed");
+        }
+        int sw = 0;
+        int src = rb_run_wal_scrub_and_vacuum(db, path, &sw);
+        if (src != RB_OK) {
+            rb_id_list_free(&roots); rb_id_list_free(&red); rb_id_list_free(&der);
+            return rb_write_cli_err(err_buf, err_cap, src, "wal-scrub", NULL, "sweep committed, but WAL scrub remains pending");
+        }
     } else sqlite3_close(db);
     rb_id_list_free(&roots);
     if (json_mode) {
@@ -3036,15 +3157,24 @@ int64_t rb_sqlite_cli_hook(const char *path, const char *cwd, const char *sessio
         rc = rb_compose_wake_db(db, session, has_glo ? global : NULL, b, NULL, NULL, &xml, &ids, err_buf, err_cap);
         if (rc == RB_OK && needs_exposure_write(db, "hook:session-start", &ids)) {
             sqlite3_close(db);
-            if (rb_open_hardened_db(path, 0, &db, &r, &m) == RB_OK) {
-                if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) == RB_OK) {
-                    int hr = 0;
-                    if (rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr) == RB_OK && !hr)
-                        rb_exec_sql(db, "COMMIT");
-                    else rb_exec_sql(db, "ROLLBACK");
-                }
-                sqlite3_close(db);
+            db = NULL;
+            if (rb_open_hardened_db(path, 0, &db, &r, &m) != RB_OK) {
+                rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", r, m ? m : "could not reopen store to record hook exposure");
             }
+            if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
+                sqlite3_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                return rb_write_cli_err(err_buf, err_cap, RB_ERR_BUSY, "store-busy", NULL, "store busy recording hook exposure");
+            }
+            int hr = 0;
+            int erc = rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr);
+            if (erc != RB_OK || hr || rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
+                rb_exec_sql(db, "ROLLBACK");
+                sqlite3_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : RB_ERR_SQLITE,
+                                        hr ? "redacted" : "store", NULL, "failed to commit hook exposure");
+            }
+            sqlite3_close(db);
         } else {
             sqlite3_close(db);
         }
@@ -3181,8 +3311,14 @@ int64_t rb_sqlite_eval_stdio_loop(void) {
                              : rb_db_note_in_tx(db, sc, tx, mid, oid, pid ? pid : "loader", &pv, tr, pinned, at, NULL, 0, amid, sizeof(amid), &aat, &seq, &rep);
                 if (rc != RB_OK) { ok = 0; break; }
                 if (strcmp(st, "retracted") == 0) { if (rb_db_retract_in_tx(db, sc, mid, pid ? pid : "loader", "owner") != RB_OK) { ok = 0; break; } }
-                else if (strcmp(st, "redacted") == 0) { int64_t rs = 0; if (rb_db_redact_in_tx(db, sc, mid, pid ? pid : "loader", "request", NULL, NULL, &rs) != RB_OK) { ok = 0; break; } }
-                if (i > 0) rb_sb_putc(&out_ids, ','); rb_sb_json_str(&out_ids, mid);
+                else if (strcmp(st, "redacted") == 0) {
+                    int64_t rs = 0;
+                    if (rb_db_redact_in_tx(db, sc, mid, pid ? pid : "loader", "owner", "request", NULL, NULL, &rs) != RB_OK) { ok = 0; break; }
+                }
+                if (i > 0) {
+                    rb_sb_putc(&out_ids, ',');
+                }
+                rb_sb_json_str(&out_ids, mid);
             }
             if (ok && rb_exec_sql(db, "COMMIT") == SQLITE_OK) { rb_sb_puts(&out_ids, "]}}\n"); fwrite(out_ids.data, 1, out_ids.len, stdout); fflush(stdout); }
             else { rb_exec_sql(db, "ROLLBACK"); eval_reply_err(req_id, "internal", "note batch failed"); }

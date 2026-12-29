@@ -312,6 +312,8 @@ static int is_inside_dir(const char *cand, const char *root) {
 }
 
 static int find_host_git(const char *cwd, char out_git[PATH_MAX], SBuf *out_path) {
+    out_git[0] = '\0';
+    rb_sb_init(out_path);
     IdList fences = {0}, queue = {0}, walked = {0};
     char rcwd[PATH_MAX];
     safe_realpath(cwd, rcwd);
@@ -604,7 +606,8 @@ static int normalize_remote_url(const char *url, const char *git_bin, const char
                 memcpy(host, hp, hl); host[hl] = '\0';
                 if (rb[1] == ':') snprintf(port, sizeof(port), "%s", rb + 2);
             } else {
-                snprintf(host, sizeof(host), "%s", hp);
+                int hw = snprintf(host, sizeof(host), "%s", hp);
+                if (hw < 0 || (size_t)hw >= sizeof(host)) return 1;
             }
         } else {
             const char *col = strchr(hp, ':');
@@ -612,9 +615,11 @@ static int normalize_remote_url(const char *url, const char *git_bin, const char
                 size_t hl = (size_t)(col - hp);
                 if (hl >= sizeof(host)) hl = sizeof(host) - 1;
                 memcpy(host, hp, hl); host[hl] = '\0';
-                snprintf(port, sizeof(port), "%s", col + 1);
+                int pw = snprintf(port, sizeof(port), "%s", col + 1);
+                if (pw < 0 || (size_t)pw >= sizeof(port)) return 1;
             } else {
-                snprintf(host, sizeof(host), "%s", hp);
+                int hw = snprintf(host, sizeof(host), "%s", hp);
+                if (hw < 0 || (size_t)hw >= sizeof(host)) return 1;
             }
         }
         if ((strcmp(scheme, "ssh") == 0 || strcmp(scheme, "git+ssh") == 0 || strcmp(scheme, "ssh+git") == 0) && strcmp(port, "22") == 0) port[0] = '\0';
@@ -656,11 +661,13 @@ static int normalize_remote_url(const char *url, const char *git_bin, const char
     if (port[0]) snprintf(normalized, sizeof(normalized), "%s:%s/%s", host, port, ps);
     else snprintf(normalized, sizeof(normalized), "%s/%s", host, ps);
 
-done_norm:
-    snprintf(out_key, PATH_MAX + 32, "origin:%s", normalized);
+done_norm: {
+    int kw = snprintf(out_key, PATH_MAX + 32, "origin:%s", normalized);
+    if (kw < 0 || (size_t)kw >= PATH_MAX + 32) return 1;
     const char *last = strrchr(normalized, '/');
     const char *nm = last ? last + 1 : normalized;
-    snprintf(out_name, 260, "%s", nm);
+    int nw = snprintf(out_name, 260, "%s", nm);
+    if (nw < 0 || (size_t)nw >= 260) return 1;
     size_t nlen = strlen(out_name);
     if (nlen >= 4 && strcmp(out_name + nlen - 4, ".git") == 0) out_name[nlen - 4] = '\0';
     if (!out_name[0]) {
@@ -669,11 +676,13 @@ done_norm:
         char repo_dir[PATH_MAX];
         if (strcmp(bn, ".git") == 0) path_dirname(common_dir, repo_dir);
         else snprintf(repo_dir, sizeof(repo_dir), "%s", common_dir);
-        snprintf(out_name, 260, "%s", path_basename(repo_dir));
+        int rw = snprintf(out_name, 260, "%s", path_basename(repo_dir));
+        if (rw < 0 || (size_t)rw >= 260) return 1;
         size_t rl = strlen(out_name);
         if (rl >= 4 && strcmp(out_name + rl - 4, ".git") == 0) out_name[rl - 4] = '\0';
     }
     return 0;
+}
 }
 
 static int git_common_dir(const char *git_bin, const char *git_path, const char *cwd,
@@ -751,7 +760,7 @@ int rb_resolve_scopes_internal(const char *cwd, char *out_session, size_t ses_ca
         return RB_ERR_NO_SCOPE;
     }
     char git_bin[PATH_MAX];
-    SBuf git_path;
+    SBuf git_path = {0};
     int hg = find_host_git(cwd, git_bin, &git_path);
     if (hg <= 0) {
         rb_sb_free(&git_path);
@@ -888,7 +897,7 @@ int64_t rb_sqlite_probe_git(const char *cwd, char *out, size_t out_cap) {
     if (cwd && cwd[0]) snprintf(actual_cwd, sizeof(actual_cwd), "%s", cwd);
     else if (!getcwd(actual_cwd, sizeof(actual_cwd))) strcpy(actual_cwd, ".");
     char git_bin[PATH_MAX];
-    SBuf git_path;
+    SBuf git_path = {0};
     int hg = find_host_git(actual_cwd, git_bin, &git_path);
     if (hg <= 0) {
         rb_sb_free(&git_path);
@@ -1137,14 +1146,33 @@ static int git_snapshot(const char *git_bin, const char *git_path, const char *r
             char *nl = strchr(p, '\n');
             if (nl) *nl = '\0';
             if (*p) {
+                size_t kl = strlen(p);
+                /* M1: validate full git filter key before passing to -c */
+                int valid_key = (kl > 14 && strncmp(p, "filter.", 7) == 0);
+                int ends_ok = (kl > 13 && (strcmp(p + kl - 6, ".clean") == 0 || strcmp(p + kl - 8, ".process") == 0));
+                if (!valid_key || !ends_ok || kl > 480) {
+                    rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
+                }
+                for (size_t ki = 0; ki < kl; ki++) {
+                    unsigned char kc = (unsigned char)p[ki];
+                    if (kc <= 0x20 || kc >= 0x7f || kc == '=') {
+                        rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
+                    }
+                }
                 char k1[512], k2[512];
-                snprintf(k1, sizeof(k1), "%s=", p);
+                int n1 = snprintf(k1, sizeof(k1), "%s=", p);
                 char *dot = strrchr(p, '.');
-                if (dot) {
-                    *dot = '\0';
-                    snprintf(k2, sizeof(k2), "%s.required=false", p);
-                    rb_id_list_push(&extra_c, "-c"); rb_id_list_push(&extra_c, k1);
-                    rb_id_list_push(&extra_c, "-c"); rb_id_list_push(&extra_c, k2);
+                if (!dot || n1 < 0 || (size_t)n1 >= sizeof(k1)) {
+                    rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
+                }
+                *dot = '\0';
+                int n2 = snprintf(k2, sizeof(k2), "%s.required=false", p);
+                if (n2 < 0 || (size_t)n2 >= sizeof(k2)) {
+                    rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
+                }
+                if (rb_id_list_push(&extra_c, "-c") != RB_OK || rb_id_list_push(&extra_c, k1) != RB_OK ||
+                    rb_id_list_push(&extra_c, "-c") != RB_OK || rb_id_list_push(&extra_c, k2) != RB_OK) {
+                    rb_id_list_free(&extra_c); rb_sb_free(&fout); return 0;
                 }
             }
             if (!nl) break;
@@ -1905,10 +1933,14 @@ static void setup_json_agent(const char *agent, const char *file, const char *cm
         else if (!changed) append_action(arr, first, agent, file, "unchanged", "no relembra entry found", text_out);
         else {
             SBuf out; rb_sb_init(&out); emit_json_pretty(root, 0, &out); rb_sb_putc(&out, '\n');
-            if (apply) atomic_write_preserve_mode(file, out.data, out.len);
+            int wrc = apply ? atomic_write_preserve_mode(file, out.data, out.len) : 0;
             rb_sb_free(&out);
-            append_action(arr, first, agent, file, apply ? "removed" : "would-remove",
-                          conflict ? "removed owned entries (kept modified)" : "removed owned relembra entries", text_out);
+            if (apply && wrc != 0) {
+                append_action(arr, first, agent, file, "conflict", "failed to write config file", text_out);
+            } else {
+                append_action(arr, first, agent, file, apply ? "removed" : "would-remove",
+                              conflict ? "removed owned entries (kept modified)" : "removed owned relembra entries", text_out);
+            }
         }
         j_free(root);
         return;
@@ -1979,9 +2011,13 @@ static void setup_json_agent(const char *agent, const char *file, const char *cm
     if (!changed) append_action(arr, first, agent, file, "unchanged", "already configured", text_out);
     else {
         SBuf out; rb_sb_init(&out); emit_json_pretty(root, 0, &out); rb_sb_putc(&out, '\n');
-        if (apply) atomic_write_preserve_mode(file, out.data, out.len);
+        int wrc = apply ? atomic_write_preserve_mode(file, out.data, out.len) : 0;
         rb_sb_free(&out);
-        append_action(arr, first, agent, file, apply ? "written" : "would-write", "configured relembra", text_out);
+        if (apply && wrc != 0) {
+            append_action(arr, first, agent, file, "conflict", "failed to write config file", text_out);
+        } else {
+            append_action(arr, first, agent, file, apply ? "written" : "would-write", "configured relembra", text_out);
+        }
     }
     j_free(root);
 }
@@ -1991,8 +2027,21 @@ static void setup_codex_toml(const char *file, const char *cmd, int apply, int u
     struct stat st;
     int exists = (stat(file, &st) == 0);
     int ov = 0;
-    char *raw = exists ? read_regular_capped(file, 4 * 1024 * 1024, &ov) : strdup("");
-    if (!raw) raw = strdup("");
+    char *raw = NULL;
+    if (exists) {
+        raw = read_regular_capped(file, 4 * 1024 * 1024, &ov);
+        if (!raw || ov != 0) {
+            free(raw);
+            append_action(arr, first, "codex", file, "conflict", "could not read existing config file; leaving untouched", text_out);
+            return;
+        }
+    } else {
+        raw = strdup("");
+        if (!raw) {
+            append_action(arr, first, "codex", file, "conflict", "out of memory reading config; leaving untouched", text_out);
+            return;
+        }
+    }
     SBuf blk; rb_sb_init(&blk);
     rb_sb_puts(&blk, "# relembra:begin\n[mcp_servers.relembra]\ncommand = ");
     rb_sb_json_str(&blk, cmd);
@@ -2015,9 +2064,13 @@ static void setup_codex_toml(const char *file, const char *cmd, int apply, int u
                 SBuf out; rb_sb_init(&out);
                 rb_sb_putn(&out, raw, (size_t)(bg - raw));
                 rb_sb_puts(&out, slice_end);
-                if (apply) atomic_write_preserve_mode(file, out.data ? out.data : "", out.len);
+                int wrc = apply ? atomic_write_preserve_mode(file, out.data ? out.data : "", out.len) : 0;
                 rb_sb_free(&out);
-                append_action(arr, first, "codex", file, apply ? "removed" : "would-remove", "removed managed relembra block", text_out);
+                if (apply && wrc != 0) {
+                    append_action(arr, first, "codex", file, "conflict", "failed to write config file", text_out);
+                } else {
+                    append_action(arr, first, "codex", file, apply ? "removed" : "would-remove", "removed managed relembra block", text_out);
+                }
             }
         }
     } else if (!bg && strstr(raw, "[mcp_servers.relembra]")) {
@@ -2037,9 +2090,13 @@ static void setup_codex_toml(const char *file, const char *cmd, int apply, int u
         if (rl > 0 && raw[rl - 1] != '\n') rb_sb_puts(&out, "\n\n");
         else if (rl > 1 && raw[rl - 2] != '\n') rb_sb_putc(&out, '\n');
         rb_sb_putn(&out, blk.data, blk.len);
-        if (apply) atomic_write_preserve_mode(file, out.data, out.len);
+        int wrc = apply ? atomic_write_preserve_mode(file, out.data, out.len) : 0;
         rb_sb_free(&out);
-        append_action(arr, first, "codex", file, apply ? "written" : "would-write", "configured [mcp_servers.relembra]", text_out);
+        if (apply && wrc != 0) {
+            append_action(arr, first, "codex", file, "conflict", "failed to write config file", text_out);
+        } else {
+            append_action(arr, first, "codex", file, apply ? "written" : "would-write", "configured [mcp_servers.relembra]", text_out);
+        }
     }
     rb_sb_free(&blk);
     free(raw);
