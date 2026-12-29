@@ -80,7 +80,7 @@ def exercise(root):
         cli("init", settings={"RELEMBRA_POSTGRES_URL": ""}, error="invalid-argument")
         for name in ["", "pg_temp", "x.y", '"quoted"', "test-" + "s"*64]:
             cli("init", settings=schema(name), error="invalid-argument")
-        bad_url = {"RELEMBRA_POSTGRES_URL": "postgresql://rbtest:dummy_canary@/postgres?host=%2Fmissing-socket"}
+        bad_url = {"RELEMBRA_POSTGRES_URL": "postgresql:///dummy_canary?host=%2Fmissing-socket"}
         for action in ["init", "check", "doctor", "note"]:
             bad = run(action, *(["example"] if action == "note" else []), "--json", settings=bad_url)
             assert bad.returncode and json.loads(bad.stdout)["error"]["code"] == "postgres-connect"
