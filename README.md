@@ -154,7 +154,7 @@ bun eval/main.ts -- "$RELEMBRA_BINARY" --eval-candidate
 
 The original TypeScript suite expects a SQLite-only executable. Its binary inspection
 rejects the PostgreSQL store lock, and six cases check the TypeScript version. The focused
-rerun expects Blood's own version, `0.3.0`, without changing the executable.
+rerun expects Blood's own version, `0.4.0`, without changing the executable.
 The help footer points to the TS CLI reference. This comparison covers the
 standalone CLI, stdio MCP tools and the local SQLite format. It does not
 exercise separate npm APIs or a PostgreSQL deployment. Recheck the generated

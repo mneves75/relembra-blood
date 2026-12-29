@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote
 
@@ -65,8 +66,14 @@ def exercise(root):
         # A URL alone must never enable the network backend.
         default_env = {k: v for k, v in env.items() if k != "RELEMBRA_BACKEND"}
         default_env["RELEMBRA_HOME"] = str(root / "default")
-        out = subprocess.check_output([BINARY, "init", "--json"], cwd=root, env=default_env, text=True)
-        assert json.loads(out)["data"]["store"] == str(root / "default/relembra.db")
+        # Check the loader as well as the destination. An eager libpq link would
+        # break the default CLI on a machine without the PostgreSQL client.
+        trace = {"DYLD_PRINT_LIBRARIES": "1"} if sys.platform == "darwin" else {"LD_DEBUG": "libs"}
+        local_init = subprocess.run([BINARY, "init", "--json"], cwd=root, env={**default_env, **trace},
+                                    text=True, check=True, capture_output=True, timeout=20)
+        assert json.loads(local_init.stdout)["data"]["store"] == str(root / "default/relembra.db")
+        assert "libpq." not in local_init.stderr
+        assert "libpq." in run("doctor", "--json", settings=trace).stderr
         assert sql("SELECT count(*) FROM pg_namespace WHERE nspname='relembra'") == "0"
 
         cli("init", settings={"RELEMBRA_BACKEND": "pg_typo"}, error="invalid-argument")
