@@ -2273,6 +2273,8 @@ int64_t rb_sqlite_cli_init(const char *path, const char *scope, int64_t json_mod
     char exe[PATH_MAX]; if (rb_self_exe_path(exe, sizeof(exe)) != 0) strcpy(exe, "relembra");
     SBuf hcmd; rb_sb_init(&hcmd);
     rb_sb_puts(&hcmd, "/usr/bin/env -i RELEMBRA_HOME=\"$RELEMBRA_HOME\" RELEMBRA_SCOPE=\"$RELEMBRA_SCOPE\" RELEMBRA_GLOBAL_SCOPE=\"$RELEMBRA_GLOBAL_SCOPE\" RELEMBRA_AGENT=\"$RELEMBRA_AGENT\" RELEMBRA_HARNESS=\"$RELEMBRA_HARNESS\" RELEMBRA_MODEL=\"$RELEMBRA_MODEL\" RELEMBRA_WAKE_BUDGET=\"$RELEMBRA_WAKE_BUDGET\" PATH=\"$PATH\" HOME=\"$HOME\" XDG_CONFIG_HOME=\"$XDG_CONFIG_HOME\" ");
+    /* Preserve unset versus empty at hook execution, independent of the init environment. */
+    rb_sb_puts(&hcmd, "${RELEMBRA_HANDOFF_KEY+\"RELEMBRA_HANDOFF_KEY=$RELEMBRA_HANDOFF_KEY\"} ");
     rb_sb_puts(&hcmd, exe); rb_sb_puts(&hcmd, " hook");
     SBuf snip; rb_sb_init(&snip);
     rb_sb_puts(&snip, "{\"hooks\":{\"SessionStart\":[{\"matcher\":\"startup|resume|clear|compact|fork\",\"hooks\":[{\"type\":\"command\",\"command\":");

@@ -1075,8 +1075,7 @@ static int open_handoff_db(const char *file, int read_only, sqlite3 **out_db, ch
         }
         if (!ok) {
             sqlite3_close(db);
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL,
-                                         "no pending handoff for this checkout and branch");
+            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL, "no pending handoff");
         }
     } else {
         if (rb_exec_sql(db, "PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; "
@@ -1092,7 +1091,29 @@ static int open_handoff_db(const char *file, int read_only, sqlite3 **out_db, ch
 static int handoff_location_key(const char *cwd, const char *scope,
                                 char out_git[PATH_MAX], SBuf *out_git_path,
                                 char out_root[PATH_MAX], char out_branch[PATH_MAX],
-                                int *out_detached, char out_key[65]) {
+                                int *out_detached, int *out_bot, char out_key[65]) {
+    /* Only the host can select a bot. Even an empty binding must not fall back to Git. */
+    const char *bot = getenv("RELEMBRA_HANDOFF_KEY");
+    *out_bot = bot != NULL;
+    if (bot) {
+        rb_sb_init(out_git_path);
+        const char *explicit_scope = getenv("RELEMBRA_SCOPE");
+        if (!explicit_scope || !*explicit_scope || strcmp(explicit_scope, scope) != 0)
+            return RB_ERR_NO_SCOPE;
+        if (rb_find_guard_violation(bot, 128) ||
+            strspn(bot, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(bot))
+            return RB_ERR_BAD_SCOPE;
+
+        /* A Git tuple always has a string root. Null keeps the two namespaces disjoint. */
+        SBuf tup; rb_sb_init(&tup);
+        rb_sb_putc(&tup, '['); rb_sb_json_str(&tup, scope);
+        rb_sb_puts(&tup, ",null,"); rb_sb_json_str(&tup, bot); rb_sb_putc(&tup, ']');
+        if (tup.oom) { rb_sb_free(&tup); return RB_ERR_IO; }
+        rb_sha256_bytes((const unsigned char *)tup.data, tup.len, out_key);
+        rb_sb_free(&tup);
+        return RB_OK;
+    }
+
     int hg = find_host_git(cwd, out_git, out_git_path);
     if (hg <= 0) return -1;
     SBuf sout, serr; int st = -1;
@@ -1295,8 +1316,9 @@ int rb_handoff_hint_internal(const char *store_path, const char *cwd, const char
 
     char git_bin[PATH_MAX], root[PATH_MAX], branch[PATH_MAX], key[65];
     SBuf git_path;
-    int detached = 0;
-    if (handoff_location_key(cwd, scope, git_bin, &git_path, root, branch, &detached, key) != 0) {
+    int detached = 0, bot = 0;
+    int loc = handoff_location_key(cwd, scope, git_bin, &git_path, root, branch, &detached, &bot, key);
+    if (loc != RB_OK) {
         rb_sb_free(&git_path);
         sqlite3_close(db);
         return 0;
@@ -1324,7 +1346,8 @@ int rb_handoff_hint_internal(const char *store_path, const char *cwd, const char
     j_free(j);
     free(body);
     if (expired) return 0;
-    snprintf(out_hint, cap, "Pending work in this checkout. Inspect with relembra handoff resume.");
+    snprintf(out_hint, cap, "Pending work in this %s. Inspect with relembra handoff resume.",
+             bot ? "bot session" : "checkout");
     return 1;
 }
 
@@ -1354,6 +1377,31 @@ static int validate_handoff_text(const char *text, const char **out_rule) {
         else p = nl + 1;
     }
     return RB_OK;
+}
+
+static int valid_handoff_checkpoint(const JVal *body, const char *revision, int bot) {
+    const char *saved = j_str(body, "savedAt"), *state = j_str(body, "state"), *rule = NULL;
+    int64_t ms;
+    if (!rb_is_valid_uuid_v4(revision) || !j_str(body, "revision") ||
+        strcmp(j_str(body, "revision"), revision) != 0 ||
+        !state || (strcmp(state, "open") != 0 && strcmp(state, "claimed") != 0) ||
+        rb_parse_iso_ms(saved, &ms) != 0 ||
+        rb_find_guard_violation(j_str(body, "agent"), 128) ||
+        validate_handoff_text(j_str(body, "text"), &rule) != RB_OK) return 0;
+    char canonical[40];
+    rb_format_iso_ms(ms, canonical, sizeof(canonical));
+    if (strcmp(saved, canonical) != 0) return 0;
+
+    const JVal *snap = j_get(body, "snapshot");
+    if (!snap) return 0;
+    if (snap->kind == J_NULL) return 1;
+    if (bot || snap->kind != J_OBJ) return 0;
+    const JVal *files = j_get(snap, "files"), *head = j_get(snap, "head");
+    const char *digest = j_str(snap, "digest"), *hex = "0123456789abcdef";
+    if (!files || !files->is_int || files->num < 0 || !head ||
+        !digest || strlen(digest) != 64 || strspn(digest, hex) != 64) return 0;
+    return head->kind == J_NULL || (head->kind == J_STR &&
+           (head->str_len == 40 || head->str_len == 64) && strspn(head->str, hex) == head->str_len);
 }
 
 static void append_snapshot_json(SBuf *b, int has_snap, int has_head, const char *head,
@@ -1392,17 +1440,25 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
     handoff_db_path(store_path, file);
     char git_bin[PATH_MAX], root[PATH_MAX], branch[PATH_MAX], key[65];
     SBuf git_path;
-    int detached = 0;
-    if (handoff_location_key(cwd, scope, git_bin, &git_path, root, branch, &detached, key) != 0) {
+    int detached = 0, bot = 0;
+    int loc = handoff_location_key(cwd, scope, git_bin, &git_path, root, branch, &detached, &bot, key);
+    if (loc != RB_OK) {
         rb_sb_free(&git_path);
-        return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NO_SCOPE, "no-scope", NULL, "handoff requires a Git worktree");
+        if (loc == RB_ERR_BAD_SCOPE)
+            return (int)rb_write_cli_err(err_buf, err_cap, loc, "bad-scope", NULL,
+                                         "use a non-credential RELEMBRA_HANDOFF_KEY of 1 to 128 ASCII letters, digits, _ or -");
+        if (loc == RB_ERR_IO)
+            return (int)rb_write_cli_err(err_buf, err_cap, loc, "internal", NULL, "handoff location unavailable");
+        return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NO_SCOPE, "no-scope", NULL,
+                                     bot ? "RELEMBRA_HANDOFF_KEY requires explicit RELEMBRA_SCOPE"
+                                         : "handoff requires a Git worktree");
     }
+    const char *missing = bot ? "no pending handoff for this bot" : "no pending handoff for this checkout and branch";
 
     struct stat st;
     if (strcmp(action, "save") != 0 && lstat(file, &st) != 0) {
         rb_sb_free(&git_path);
-        return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL,
-                                     "no pending handoff for this checkout and branch");
+        return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL, missing);
     }
 
     sqlite3 *db = NULL;
@@ -1430,10 +1486,11 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
 
     JVal *old_j = NULL;
     int old_expired = 0;
+    int finishing = strcmp(action, "done") == 0;
     if (has_existing) {
-        if (rb_parse_strict_json(existing_body, &old_j) != 0 || !old_j || old_j->kind != J_OBJ ||
-            !rb_is_valid_uuid_v4(existing_rev) || !j_str(old_j, "revision") ||
-            strcmp(j_str(old_j, "revision"), existing_rev) != 0) {
+        /* Finishing needs only the location and revision, even for a damaged body. */
+        int parsed = rb_parse_strict_json(existing_body, &old_j) == 0;
+        if (!finishing && (!parsed || !valid_handoff_checkpoint(old_j, existing_rev, bot))) {
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_INTEGRITY, "integrity", NULL, "invalid local checkpoint");
         }
@@ -1442,22 +1499,7 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
         if (exp && rb_parse_iso_ms(exp, &exp_ms) == 0 && exp_ms <= now) old_expired = 1;
     }
 
-    if (strcmp(action, "done") == 0) {
-        if (!has_existing) {
-            j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_CONFLICT, "op-conflict", NULL,
-                                         "checkpoint changed; inspect with relembra handoff resume");
-        }
-        if (old_expired) {
-            if (sqlite3_prepare_v2(db, "DELETE FROM active WHERE location = ? AND revision = ?", -1, &s, NULL) == SQLITE_OK) {
-                sqlite3_bind_text(s, 1, key, -1, SQLITE_TRANSIENT);
-                sqlite3_bind_text(s, 2, existing_rev, -1, SQLITE_TRANSIENT);
-                sqlite3_step(s); sqlite3_finalize(s);
-            }
-            j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL,
-                                         "no pending handoff for this checkout and branch");
-        }
+    if (finishing) {
         int changed = 0;
         if (sqlite3_prepare_v2(db, "DELETE FROM active WHERE location = ? AND revision = ?", -1, &s, NULL) == SQLITE_OK) {
             sqlite3_bind_text(s, 1, key, -1, SQLITE_TRANSIENT);
@@ -1470,6 +1512,8 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_CONFLICT, "op-conflict", NULL,
                                          "checkpoint changed; inspect with relembra handoff resume");
         }
+        if (old_expired)
+            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL, missing);
         rb_sb_puts(out_json, "{\"state\":\"done\"}");
         return RB_OK;
     }
@@ -1500,9 +1544,8 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
             use_update = 1;
             snprintf(expected_rev, sizeof(expected_rev), "%s", existing_rev);
         }
-        int sr = git_snapshot(git_bin, git_path.data, root, branch, detached,
-                              &has_cur_snap, cur_head, &has_cur_head, &cur_files, cur_digest);
-        if (sr < 0) {
+        if (!bot && git_snapshot(git_bin, git_path.data, root, branch, detached,
+                                 &has_cur_snap, cur_head, &has_cur_head, &cur_files, cur_digest) < 0) {
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_CONFLICT, "op-conflict", NULL,
                                          "checkout changed during inspection; retry");
@@ -1517,22 +1560,20 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
             if (has_existing && old_expired && strcmp(action, "take") == 0) {
                 if (sqlite3_prepare_v2(db, "DELETE FROM active WHERE location = ? AND revision = ?", -1, &s, NULL) == SQLITE_OK) {
                     sqlite3_bind_text(s, 1, key, -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(s, 2, existing_rev, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(s, 2, rev, -1, SQLITE_TRANSIENT);
                     sqlite3_step(s); sqlite3_finalize(s);
                 }
             }
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL,
-                                         "no pending handoff for this checkout and branch");
+            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_NOT_FOUND, "not-found", NULL, missing);
         }
         if (strcmp(action, "take") == 0 && strcmp(existing_rev, rev) != 0) {
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_CONFLICT, "op-conflict", NULL,
                                          "checkpoint changed; inspect with relembra handoff resume");
         }
-        int sr = git_snapshot(git_bin, git_path.data, root, branch, detached,
-                              &has_cur_snap, cur_head, &has_cur_head, &cur_files, cur_digest);
-        if (sr < 0) {
+        if (!bot && git_snapshot(git_bin, git_path.data, root, branch, detached,
+                                 &has_cur_snap, cur_head, &has_cur_head, &cur_files, cur_digest) < 0) {
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_CONFLICT, "op-conflict", NULL,
                                          "checkout changed during inspection; retry");
@@ -1542,8 +1583,8 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
         const char *old_saved = j_str(old_j, "savedAt");
         const char *old_exp = j_str(old_j, "expiresAt");
         const char *old_state = j_str(old_j, "state");
-        out_text = old_text ? old_text : "";
-        snprintf(saved_at, sizeof(saved_at), "%s", old_saved ? old_saved : "");
+        out_text = old_text;
+        snprintf(saved_at, sizeof(saved_at), "%s", old_saved);
         if (old_exp) snprintf(expires_at, sizeof(expires_at), "%s", old_exp);
         JVal *snap = j_get(old_j, "snapshot");
         if (snap && snap->kind == J_OBJ) {
@@ -1562,8 +1603,8 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
             snprintf(expected_rev, sizeof(expected_rev), "%s", rev);
         } else {
             snprintf(new_rev, sizeof(new_rev), "%s", existing_rev);
-            out_agent = old_agent ? old_agent : "unknown";
-            out_state = old_state ? old_state : "open";
+            out_agent = old_agent;
+            out_state = old_state;
         }
     }
     rb_sb_free(&git_path);
