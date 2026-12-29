@@ -197,6 +197,14 @@ try {
   await ownerStore.close();
   const ownerId = ownerNote.id;
 
+  const oversized = spawnSync(bloodBin, ["mcp"], {
+    input: "x".repeat(1048577) + "\n!oversized\n", env: mcpEnv, encoding: "utf8",
+  });
+  const faults = oversized.stdout.trim().split("\n").map(line => JSON.parse(line).error);
+  if (faults.length !== 2 || faults[0]?.message !== "Message too large" ||
+      faults[0]?.data?.maxBytes !== 1048576 || faults[1]?.code !== -32700)
+    throw Error("MCP framing should reject one oversized line and parse the following line normally");
+
   const expectedTools = [
     "note",
     "find",

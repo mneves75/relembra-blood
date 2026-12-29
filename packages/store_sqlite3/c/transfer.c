@@ -2299,7 +2299,7 @@ int64_t rb_sqlite_mcp_handle_line(const char *line, const char *store_path, cons
         for (size_t i = 0; i < n; i++) {
             JVal *v = pending[i];
             if (!v) {
-                if (oversized[i]) mcp_emit_err(NULL, -32600, "Invalid request", "{\"maxBytes\":1048576}");
+                if (oversized[i]) mcp_emit_err(NULL, -32600, "Message too large", "{\"maxBytes\":1048576}");
                 else mcp_emit_err(NULL, -32700, "Parse error", NULL);
                 continue;
             }
