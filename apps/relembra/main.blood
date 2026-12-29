@@ -1,153 +1,518 @@
 namespace relembra_cli
 
-priv fn db_path() -> str needs { std.sys.Env } {
-    match std.sys.Env.var("RELEMBRA_HOME") {
-        .Some(h) => {
-            if h.is_empty() {
-                match std.sys.Env.var("HOME") {
-                    .Some(home) => "${home}/.relembra/relembra.db",
-                    .None => ".relembra/relembra.db",
-                }
-            } else {
-                "${h}/relembra.db"
-            }
-        },
-        .None => match std.sys.Env.var("HOME") {
-            .Some(home) => "${home}/.relembra/relembra.db",
-            .None => ".relembra/relembra.db",
-        },
-    }
+priv const CLI_VERSION: str = "0.2.0"
+
+priv struct ScopeInfo {
+    ok: bool
+    store_path: str
+    session: str
+    global: str
+    error_code: str
+    error_rule: str
+    error_msg: str
 }
 
-priv fn resolve_scope() -> str needs { std.sys.Env } {
-    match std.sys.Env.var("RELEMBRA_SCOPE") {
-        .Some(s) => if s.is_empty() { "default" } else { s },
-        .None => "default",
-    }
+priv struct FlagEntry {
+    name: str
+    val: str
 }
 
-@overflow(wrap)
-priv fn make_id(seed_ms: i64, text: str) -> str {
-    let h: u64 = 14695981039346656037
-    let i: u64 = 0
-    while i < text.len() {
-        h = h ^ text.byte(i).to_u64()
-        h = h * 1099511628211
-        i = i + 1
-    }
-    "rb-${seed_ms}-${h}"
+priv fn write_stdout(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
 }
 
 priv fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("${s}\n")?
 }
 
-@derive(std.Json)
-priv struct FindArgs {
-    query: str
-    limit: Option<i64> = .None
+priv fn eprint_line(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct BriefArgs {
-    topic: str
-    budget_bytes: Option<i64> = .None
+priv fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.is_empty() { fallback.clone() } else { v },
+        .None => fallback.clone(),
+    }
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct NoteArgs {
-    text: str
-    pinned: Option<bool> = .None
-    op_id: Option<str> = .None
+priv fn find_byte(s: str, b: u8) -> Option<u64> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == b { return .Some(i) }
+        i = i + 1
+    }
+    .None
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct SupersedeArgs {
-    memory_id: str
-    text: str
-    op_id: Option<str> = .None
+priv fn is_dash_arg(s: str) -> bool {
+    s.len() >= 1 && s.byte(0) == 45
 }
 
-@derive(std.Json)
-@std.Json(rename_all: "camelCase")
-priv struct IdArgs {
-    memory_id: str
+priv fn starts_at(hay: str, pos: u64, needle: str) -> bool {
+    if pos + needle.len() > hay.len() { return false }
+    let i: u64 = 0
+    while i < needle.len() {
+        if hay.byte(pos + i) != needle.byte(i) { return false }
+        i = i + 1
+    }
+    true
 }
 
-priv fn to_tool_result(r: store_sqlite3.StoreResult) -> mcp.Tool.Result {
-    if r.code == 0 {
-        mcp.Tool.Result.text(r.json.clone())
+priv fn find_key_colon(json: str, key: str) -> Option<u64> {
+    let pat = "\"${key}\":"
+    let i: u64 = 0
+    let in_str = false
+    while i < json.len() {
+        let b = json.byte(i)
+        if in_str {
+            if b == 92 {
+                i = i + 2
+                continue
+            }
+            if b == 34 { in_str = false }
+            i = i + 1
+            continue
+        }
+        if starts_at(json, i, pat) {
+            return .Some(i + pat.len())
+        }
+        if b == 34 { in_str = true }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn skip_ws(s: str, pos: u64) -> u64 {
+    let i = pos
+    while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9 || s.byte(i) == 10 || s.byte(i) == 13) {
+        i = i + 1
+    }
+    i
+}
+
+priv fn hex_val(b: u8) -> u64 {
+    if b >= 48 && b <= 57 { return (b - 48).to_u64() }
+    if b >= 97 && b <= 102 { return (b - 87).to_u64() }
+    if b >= 65 && b <= 70 { return (b - 55).to_u64() }
+    0
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, cp: u64) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xc0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xe0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
     } else {
-        mcp.Tool.Result.error(r.json.clone())
+        out.push_byte((0xf0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3f)).to_u8())
     }
 }
 
-priv fn handle_tool_call(path: str, scope: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs { store_sqlite3.RbSqlite } fails { std.Malformed } {
-    if call.name == "wake" {
-        return to_tool_result(store_sqlite3.wake_memories(path, scope, 9500)?)
+priv fn json_get_str(json: str, key: str) -> str {
+    match find_key_colon(json, key) {
+        .None => "",
+        .Some(raw_pos) => {
+            let p = skip_ws(json, raw_pos)
+            if p >= json.len() || json.byte(p) != 34 { return "" }
+            p = p + 1
+            let out = std.bytes.Bytes.new()
+            while p < json.len() {
+                let b = json.byte(p)
+                if b == 34 { break }
+                if b == 92 && p + 1 < json.len() {
+                    let e = json.byte(p + 1)
+                    if e == 34 { out.push_byte(34) }
+                    else if e == 92 { out.push_byte(92) }
+                    else if e == 47 { out.push_byte(47) }
+                    else if e == 110 { out.push_byte(10) }
+                    else if e == 114 { out.push_byte(13) }
+                    else if e == 116 { out.push_byte(9) }
+                    else if e == 98 { out.push_byte(8) }
+                    else if e == 102 { out.push_byte(12) }
+                    else if e == 117 && p + 5 < json.len() {
+                        let cp = (hex_val(json.byte(p + 2)) << 12)
+                            | (hex_val(json.byte(p + 3)) << 8)
+                            | (hex_val(json.byte(p + 4)) << 4)
+                            | hex_val(json.byte(p + 5))
+                        push_utf8(mut out, cp)
+                        p = p + 4
+                    } else { out.push_byte(e) }
+                    p = p + 2
+                } else {
+                    out.push_byte(b)
+                    p = p + 1
+                }
+            }
+            out.to_str() catch { _ => "" }
+        },
     }
-    if call.name == "find" {
-        let a = mcp.Tool.Call.decode<FindArgs>(call) catch { e => return mcp.Tool.Result.error("invalid find args: ${e}") }
-        let lim = match a.limit { .Some(v) => v, .None => 10 }
-        return to_tool_result(store_sqlite3.find_memories(path, scope, a.query, lim)?)
+}
+
+priv fn json_get_bool(json: str, key: str) -> bool {
+    match find_key_colon(json, key) {
+        .None => false,
+        .Some(raw_pos) => {
+            let p = skip_ws(json, raw_pos)
+            starts_at(json, p, "true")
+        },
     }
-    if call.name == "brief" {
-        let a = mcp.Tool.Call.decode<BriefArgs>(call) catch { e => return mcp.Tool.Result.error("invalid brief args: ${e}") }
-        let budget = match a.budget_bytes { .Some(v) => v, .None => 9500 }
-        return to_tool_result(store_sqlite3.brief_memories(path, scope, a.topic, budget)?)
+}
+
+priv fn json_get_i64(json: str, key: str, fallback: i64) -> i64 {
+    match find_key_colon(json, key) {
+        .None => fallback,
+        .Some(raw_pos) => {
+            let p = skip_ws(json, raw_pos)
+            let start = p
+            if p < json.len() && json.byte(p) == 45 { p = p + 1 }
+            while p < json.len() && json.byte(p) >= 48 && json.byte(p) <= 57 {
+                p = p + 1
+            }
+            if p == start { return fallback }
+            std.num.parse_i64(json[start..p]) catch { _ => fallback }
+        },
     }
-    if call.name == "note" {
-        let a = mcp.Tool.Call.decode<NoteArgs>(call) catch { e => return mcp.Tool.Result.error("invalid note args: ${e}") }
-        if core.check_text(a.text) is .Some(rule) {
-            let rname = core.guard_rule_str(rule)
-            return mcp.Tool.Result.error("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")
+}
+
+priv fn emit_error(json_mode: bool, code: str, rule: str, msg: str, exit_c: i64) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    if json_mode {
+        let ec = core.escape_json(code)
+        let em = core.escape_json(msg)
+        if rule.is_empty() {
+            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\",\"message\":\"${em}\"}}")?
+        } else {
+            let er = core.escape_json(rule)
+            write_line("{\"ok\":false,\"error\":{\"code\":\"${ec}\",\"rule\":\"${er}\",\"message\":\"${em}\"}}")?
         }
-        let ts = store_sqlite3.now_epoch_ms()
-        let id = make_id(ts, a.text)
-        let oid = match a.op_id { .Some(v) => v, .None => "op-${id}" }
-        let pin = match a.pinned { .Some(true) => 1, _ => 0 }
-        return to_tool_result(store_sqlite3.note_memory(path, scope, a.text, id, oid, "uid-blood", "blood", "mcp", "local", "localhost", "agent", pin, ts)?)
-    }
-    if call.name == "supersede" {
-        let a = mcp.Tool.Call.decode<SupersedeArgs>(call) catch { e => return mcp.Tool.Result.error("invalid supersede args: ${e}") }
-        if core.check_text(a.text) is .Some(rule) {
-            let rname = core.guard_rule_str(rule)
-            return mcp.Tool.Result.error("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")
+    } else {
+        if rule.is_empty() {
+            eprint_line("relembra: ${code}: ${msg}")
+        } else {
+            eprint_line("relembra: ${code} (${rule}): ${msg}")
         }
-        let ts = store_sqlite3.now_epoch_ms()
-        let nid = make_id(ts, a.text)
-        let oid = match a.op_id { .Some(v) => v, .None => "op-${nid}" }
-        return to_tool_result(store_sqlite3.supersede_memory(path, scope, a.memory_id, nid, a.text, oid, "uid-blood", "agent", ts)?)
     }
-    if call.name == "retract" {
-        let a = mcp.Tool.Call.decode<IdArgs>(call) catch { e => return mcp.Tool.Result.error("invalid retract args: ${e}") }
-        return to_tool_result(store_sqlite3.retract_memory(path, scope, a.memory_id, "uid-blood", "agent")?)
-    }
-    if call.name == "zoom" {
-        let a = mcp.Tool.Call.decode<IdArgs>(call) catch { e => return mcp.Tool.Result.error("invalid zoom args: ${e}") }
-        return to_tool_result(store_sqlite3.zoom_memory(path, scope, a.memory_id, 1)?)
-    }
-    if call.name == "audit" {
-        return to_tool_result(store_sqlite3.audit_scope(path, scope)?)
-    }
-    if call.name == "instructions" {
-        return mcp.Tool.Result.text(core.AGENT_INSTRUCTIONS_TEXT.clone())
-    }
-    mcp.Tool.Result.error("unknown tool: ${call.name}")
+    store_sqlite3.exit_code(exit_c)
 }
 
-priv fn flush_outbound(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    for msg in session.take_outbound() {
-        std.sys.Stdio.write_out(msg.bytes.view_of())?
-        std.sys.Stdio.write_out("\n")?
+priv fn emit_usage(json_mode: bool, rule: str, msg: str) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    emit_error(json_mode, "usage", rule, msg, 2)?
+}
+
+priv fn emit_store_err(json_mode: bool, err_json: str) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    let code = json_get_str(err_json, "code")
+    let rule = json_get_str(err_json, "rule")
+    let msg = json_get_str(err_json, "message")
+    let ex = json_get_i64(err_json, "exit", 1)
+    let c = if code.is_empty() { "internal" } else { code }
+    let m = if msg.is_empty() { "error" } else { msg }
+    emit_error(json_mode, c, rule, m, ex)?
+}
+
+priv fn has_flag(flags: Vec<FlagEntry>, name: str) -> bool {
+    let i: u64 = 0
+    while i < flags.len() {
+        if flags[i].name == name { return true }
+        i = i + 1
+    }
+    false
+}
+
+priv fn flag_val(flags: Vec<FlagEntry>, name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < flags.len() {
+        if flags[i].name == name { return .Some(flags[i].val.clone()) }
+        i = i + 1
+    }
+    .None
+}
+
+priv fn flag_vals_nl(flags: Vec<FlagEntry>, name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let first = true
+    let i: u64 = 0
+    while i < flags.len() {
+        if flags[i].name == name {
+            if !first { out.push_byte(10) }
+            out.push_str(flags[i].val)
+            first = false
+        }
+        i = i + 1
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn parse_pos_int(raw: str, label: str, max_val: i64, json_mode: bool) -> i64 needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    if raw.len() == 0 || raw.len() > 15 {
+        emit_usage(json_mode, "bad-value", "${label} takes a whole number from 1 to ${max_val}")?
+        return 0
+    }
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b < 48 || b > 57 {
+            emit_usage(json_mode, "bad-value", "${label} takes a whole number from 1 to ${max_val}")?
+            return 0
+        }
+        i = i + 1
+    }
+    let v = std.num.parse_i64(raw) catch { _ => 0 }
+    if v < 1 || v > max_val {
+        emit_usage(json_mode, "bad-value", "${label} takes a whole number from 1 to ${max_val}")?
+        return 0
+    }
+    v
+}
+
+priv fn parse_ttl_ms(raw: str, json_mode: bool) -> i64 needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    let t = raw.trim()
+    if t.len() < 2 || t.len() > 9 {
+        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        return 0
+    }
+    let unit = t.byte(t.len() - 1)
+    let num_str = t[0..(t.len() - 1)]
+    if num_str.len() == 0 || num_str.len() > 8 || num_str.byte(0) < 49 || num_str.byte(0) > 57 {
+        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        return 0
+    }
+    let i: u64 = 0
+    while i < num_str.len() {
+        let b = num_str.byte(i)
+        if b < 48 || b > 57 {
+            emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+            return 0
+        }
+        i = i + 1
+    }
+    let amt = std.num.parse_i64(num_str) catch { _ => 0 }
+    let mult: i64 = if unit == 115 { 1000 }
+        else if unit == 109 { 60000 }
+        else if unit == 104 { 3600000 }
+        else if unit == 100 { 86400000 }
+        else { 0 }
+    if mult == 0 {
+        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        return 0
+    }
+    let ms = amt * mult
+    if ms < 60000 || ms > 2592000000 {
+        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        return 0
+    }
+    ms
+}
+
+priv fn flag_is_declared(cmd: str, flag_name: str) -> (bool, bool, bool) {
+    // returns (declared, takes_value, repeatable)
+    if cmd == "note" || cmd == "supersede" {
+        if flag_name == "--pin" { return (true, false, false) }
+        if flag_name == "--agent" || flag_name == "--harness" || flag_name == "--model" || flag_name == "--source" || flag_name == "--trust" || flag_name == "--op-id" {
+            return (true, true, false)
+        }
+        return (false, false, false)
+    }
+    if cmd == "summarize" {
+        if flag_name == "--of" { return (true, true, true) }
+        if flag_name == "--agent" || flag_name == "--harness" || flag_name == "--model" || flag_name == "--source" || flag_name == "--trust" || flag_name == "--op-id" {
+            return (true, true, false)
+        }
+        return (false, false, false)
+    }
+    if cmd == "handoff" {
+        if flag_name == "--agent" || flag_name == "--rev" || flag_name == "--ttl" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "setup" {
+        if flag_name == "--agent" { return (true, true, true) }
+        if flag_name == "--apply" || flag_name == "--uninstall" || flag_name == "--status-only" { return (true, false, false) }
+        return (false, false, false)
+    }
+    if cmd == "audit" {
+        if flag_name == "--md" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "find" || cmd == "pending" {
+        if flag_name == "--limit" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "recall" {
+        if flag_name == "--limit" { return (true, true, false) }
+        if flag_name == "--retracted" { return (true, false, false) }
+        return (false, false, false)
+    }
+    if cmd == "wake" || cmd == "brief" {
+        if flag_name == "--budget" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "sweep" {
+        if flag_name == "--max-age-days" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "hook" {
+        if flag_name == "--budget" { return (true, true, false) }
+        if flag_name == "--status-only" { return (true, false, false) }
+        return (false, false, false)
+    }
+    if cmd == "mcp-config" {
+        if flag_name == "--env-vars" { return (true, false, false) }
+        return (false, false, false)
+    }
+    if cmd == "export" {
+        if flag_name == "--after" || flag_name == "--limit" { return (true, true, false) }
+        return (false, false, false)
+    }
+    if cmd == "import" {
+        if flag_name == "--optmem" { return (true, true, false) }
+        return (false, false, false)
+    }
+    (false, false, false)
+}
+
+priv fn is_known_cmd(cmd: str) -> bool {
+    cmd == "init" || cmd == "handoff" || cmd == "instructions" || cmd == "setup" || cmd == "audit"
+        || cmd == "note" || cmd == "find" || cmd == "recall" || cmd == "wake" || cmd == "brief"
+        || cmd == "zoom" || cmd == "retract" || cmd == "redact" || cmd == "supersede"
+        || cmd == "pending" || cmd == "summarize" || cmd == "sweep" || cmd == "check"
+        || cmd == "hook" || cmd == "mcp" || cmd == "mcp-config" || cmd == "doctor"
+        || cmd == "export" || cmd == "import"
+}
+
+priv fn pos_bounds(cmd: str) -> (u64, u64) {
+    if cmd == "zoom" || cmd == "retract" || cmd == "redact" { return (1, 1) }
+    if cmd == "note" || cmd == "summarize" || cmd == "import" { return (0, 1) }
+    if cmd == "handoff" || cmd == "supersede" { return (1, 2) }
+    if cmd == "find" || cmd == "brief" { return (1, 1000000) }
+    (0, 0)
+}
+
+priv fn cmd_usage_line(cmd: str) -> str {
+    if cmd == "init" { return "relembra init" }
+    if cmd == "handoff" { return "relembra handoff save [text] [--rev id] [--agent name] [--ttl dur] | resume | take --rev id [--agent name] | done --rev id" }
+    if cmd == "instructions" { return "relembra instructions" }
+    if cmd == "setup" { return "relembra setup [--agent name] [--apply] [--uninstall] [--status-only]" }
+    if cmd == "audit" { return "relembra audit [--md path]" }
+    if cmd == "note" { return "relembra note [text] [--pin] [--trust t] [--op-id id] [--agent a] [--harness h] [--model m] [--source s]" }
+    if cmd == "find" { return "relembra find <query...> [--limit n]" }
+    if cmd == "recall" { return "relembra recall [--limit n] [--retracted]" }
+    if cmd == "wake" { return "relembra wake [--budget bytes]" }
+    if cmd == "brief" { return "relembra brief <topic...> [--budget bytes]" }
+    if cmd == "zoom" { return "relembra zoom <id>" }
+    if cmd == "retract" { return "relembra retract <id>" }
+    if cmd == "redact" { return "relembra redact <id>" }
+    if cmd == "supersede" { return "relembra supersede <id> [text] [--pin] [provenance flags as for note]" }
+    if cmd == "pending" { return "relembra pending [--limit n]" }
+    if cmd == "summarize" { return "relembra summarize [text] --of <id>@<revision>... [provenance flags as for note]" }
+    if cmd == "sweep" { return "relembra sweep --max-age-days n" }
+    if cmd == "check" { return "relembra check" }
+    if cmd == "hook" { return "relembra hook [--budget bytes] [--status-only]" }
+    if cmd == "mcp" { return "relembra mcp" }
+    if cmd == "mcp-config" { return "relembra mcp-config [--env-vars]" }
+    if cmd == "doctor" { return "relembra doctor" }
+    if cmd == "export" { return "relembra export [--after cursor] [--limit n]" }
+    if cmd == "import" { return "relembra import <file> | relembra import --optmem <dir>" }
+    "relembra <command> [args]"
+}
+
+priv fn cmd_summary(cmd: str) -> str {
+    if cmd == "init" { return "Create the store and print the session-start hook for your agent" }
+    if cmd == "handoff" { return "Save, inspect, take or finish pending work in this Git checkout" }
+    if cmd == "instructions" { return "Print the concise agent behavioral contract for AGENTS.md" }
+    if cmd == "setup" { return "Plan or apply ownership-aware agent config wiring" }
+    if cmd == "audit" { return "Run read-only hygiene checks over accessible memories" }
+    if cmd == "note" { return "Save one fact, a single line of at most 280 bytes" }
+    if cmd == "find" { return "Search memories by words, best match first" }
+    if cmd == "recall" { return "List the newest memories" }
+    if cmd == "wake" { return "Print the block a session starts with, within a byte budget" }
+    if cmd == "brief" { return "Print the memories about one topic, within a byte budget" }
+    if cmd == "zoom" { return "Show one memory with its provenance, and a summary's sources" }
+    if cmd == "retract" { return "Hide a memory from agents; its owner still sees it" }
+    if cmd == "redact" { return "Erase a memory's text everywhere, summaries of it included" }
+    if cmd == "supersede" { return "Replace a memory with a new line" }
+    if cmd == "pending" { return "List unpinned memories that no summary covers yet, oldest first" }
+    if cmd == "summarize" { return "Save a summary of the given memory revisions" }
+    if cmd == "sweep" { return "Redact memories older than a number of days" }
+    if cmd == "check" { return "Verify the store and report what it holds" }
+    if cmd == "hook" { return "Print the wake as a session-start hook response" }
+    if cmd == "mcp" { return "Serve the memory tools to an MCP client over stdio" }
+    if cmd == "mcp-config" { return "Print the MCP stdio configuration snippet for clients" }
+    if cmd == "doctor" { return "Inspect runtime, git, scope and store diagnostics" }
+    if cmd == "export" { return "Print the scope's events as JSON Lines" }
+    if cmd == "import" { return "Load an export file or another store dir into the scope" }
+    ""
+}
+
+priv fn print_help(cmd: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !cmd.is_empty() {
+        let sum = cmd_summary(cmd)
+        let u = cmd_usage_line(cmd)
+        write_line("${sum}\n\nUsage:\n  ${u}\n\nEvery command takes --json. Scope comes from the git project and the OS user, or\nRELEMBRA_SCOPE; reads also cover RELEMBRA_GLOBAL_SCOPE when it is set. The store lives\nin RELEMBRA_HOME (default ~/.relembra).")?
+        return
+    }
+    let body = "relembra ${CLI_VERSION} (blood 0.0.25)\n\nCommands:\n  init          Create the store and print the session-start hook for your agent\n  handoff       Save, inspect, take or finish pending work in this Git checkout\n  instructions  Print the concise agent behavioral contract for AGENTS.md\n  setup         Plan or apply ownership-aware agent config wiring\n  audit         Run read-only hygiene checks over accessible memories\n  note          Save one fact, a single line of at most 280 bytes\n  find          Search memories by words, best match first\n  recall        List the newest memories\n  wake          Print the block a session starts with, within a byte budget\n  brief         Print the memories about one topic, within a byte budget\n  zoom          Show one memory with its provenance, and a summary's sources\n  retract       Hide a memory from agents; its owner still sees it\n  redact        Erase a memory's text everywhere, summaries of it included\n  supersede     Replace a memory with a new line\n  pending       List unpinned memories that no summary covers yet, oldest first\n  summarize     Save a summary of the given memory revisions\n  sweep         Redact memories older than a number of days\n  check         Verify the store and report what it holds\n  hook          Print the wake as a session-start hook response\n  mcp           Serve the memory tools to an MCP client over stdio\n  mcp-config    Print the MCP stdio configuration snippet for clients\n  doctor        Inspect runtime, git, scope and store diagnostics\n  export        Print the scope's events as JSON Lines\n  import        Load an export file or another store dir into the scope\n\nGlobal flags: --json, --help (-h), --version\nEvery command takes --json. Scope comes from the git project and the OS user, or\nRELEMBRA_SCOPE; reads also cover RELEMBRA_GLOBAL_SCOPE when it is set. The store lives\nin RELEMBRA_HOME (default ~/.relembra)."
+    write_line(body)?
+}
+
+priv fn join_spaces(words: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < words.len() {
+        if i > 0 { out.push_byte(32) }
+        out.push_str(words[i])
+        i = i + 1
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn get_scopes() -> ScopeInfo needs { store_sqlite3.RbSqlite } fails { std.Malformed } {
+    let r = store_sqlite3.resolve_scopes("")?
+    let j = r.json
+    ScopeInfo {
+        ok: json_get_bool(j, "ok"),
+        store_path: json_get_str(j, "storePath"),
+        session: json_get_str(j, "session"),
+        global: json_get_str(j, "global"),
+        error_code: json_get_str(j, "errorCode"),
+        error_rule: json_get_str(j, "errorRule"),
+        error_msg: json_get_str(j, "errorMsg"),
     }
 }
 
-priv fn run_mcp_stdio(path: str, scope: str) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError, std.Malformed, mcp.Error } {
-    let session = relembra_mcp.new_session()?
+priv fn require_scope(sc: ScopeInfo, json_mode: bool) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    if !sc.ok || sc.session.is_empty() {
+        let code = if sc.error_code.is_empty() { "no-scope" } else { sc.error_code }
+        let msg = if sc.error_msg.is_empty() { "could not resolve scope" } else { sc.error_msg }
+        emit_error(json_mode, code, sc.error_rule, msg, 2)?
+    }
+}
+
+priv fn read_text_or_stdin(pos_opt: Option<str>, max_bytes: i64, json_mode: bool) -> str needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    match pos_opt {
+        .Some(t) => t.clone(),
+        .None => {
+            let sr = store_sqlite3.read_stdin(max_bytes)
+            if sr.code != 0 {
+                emit_store_err(json_mode, sr.json)?
+                return ""
+            }
+            sr.json
+        },
+    }
+}
+
+priv fn run_mcp_stdio(sc: ScopeInfo) needs { std.sys.Env, std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError, std.Malformed, mcp.Error } {
+    let carrier_id = "mcp:${store_sqlite3.uuid_v4()}"
+    let agent = env_or("RELEMBRA_AGENT", "unknown")
+    let harness = env_or("RELEMBRA_HARNESS", "mcp")
+    let model = env_or("RELEMBRA_MODEL", "unknown")
+    let host = store_sqlite3.hostname()
     let framer = relembra_mcp.new_framer()?
     let chunk = std.bytes.Bytes.with_capacity(8192)
     let line = std.bytes.Bytes.with_capacity(8192)
@@ -156,16 +521,11 @@ priv fn run_mcp_stdio(path: str, scope: str) needs { std.sys.Stdio, store_sqlite
         let n = std.sys.Stdio.read_in(mut chunk)?
         if n == 0 {
             if framer.finish_into(mut line) is .Line {
-                match session.feed(line.view_of()) {
-                    .Some(.CallTool { call }) => {
-                        let cid = call.id
-                        let res = handle_tool_call(path, scope, call)?
-                        let _st = session.reply_tool(cid, res)
-                    },
-                    _ => {},
+                let s = line.view_of().to_str() catch { _ => "" }
+                if !s.is_empty() {
+                    let _r = store_sqlite3.mcp_handle_line(s, sc.store_path, "", sc.session, sc.global, carrier_id, agent, harness, model, host)?
                 }
                 line.clear()
-                flush_outbound(mut session)?
             }
             break
         }
@@ -175,16 +535,11 @@ priv fn run_mcp_stdio(path: str, scope: str) needs { std.sys.Stdio, store_sqlite
             match step {
                 .Line { consumed } => {
                     pos = pos + consumed
-                    match session.feed(line.view_of()) {
-                        .Some(.CallTool { call }) => {
-                            let cid = call.id
-                            let res = handle_tool_call(path, scope, call)?
-                            let _st = session.reply_tool(cid, res)
-                        },
-                        _ => {},
+                    let s = line.view_of().to_str() catch { _ => "" }
+                    if !s.is_empty() {
+                        let _r = store_sqlite3.mcp_handle_line(s, sc.store_path, "", sc.session, sc.global, carrier_id, agent, harness, model, host)?
                     }
                     line.clear()
-                    flush_outbound(mut session)?
                 },
                 .TooLong { consumed } => {
                     pos = pos + consumed
@@ -197,211 +552,25 @@ priv fn run_mcp_stdio(path: str, scope: str) needs { std.sys.Stdio, store_sqlite
     }
 }
 
+priv fn finish_cli_res(r: store_sqlite3.StoreResult, json_mode: bool) needs { std.sys.Stdio, store_sqlite3.RbSqlite } fails { std.sys.IoError } {
+    if r.code != 0 {
+        emit_store_err(json_mode, r.json)?
+    }
+}
+
 pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, mcp.Error } {
     provide { store_sqlite3.RbSqlite } {
         let args = std.os.args()
-        if args.len() == 0 {
-            write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"expected init|note|find|brief|wake|recall|zoom|supersede|retract|redact|audit|instructions|hook|export|check|mcp|--eval-candidate|--bench-find\"}}")?
-            return
-        }
-        let cmd = args[0]
 
-        if cmd == "--eval-candidate" {
+        // Internal benchmark / eval / guard helpers preserved before strict CLI parsing
+        if args.len() > 0 && args[0] == "--eval-candidate" {
             let _rc = store_sqlite3.eval_stdio_loop()
             return
         }
-        if cmd == "instructions" {
-            write_line(core.AGENT_INSTRUCTIONS_TEXT)?
-            return
-        }
-        let path = db_path()
-        let scope = resolve_scope()
-
-        if cmd == "mcp" {
-            run_mcp_stdio(path, scope)?
-            return
-        }
-
-        if cmd == "init" {
-            let r = store_sqlite3.init_store(path)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "check" {
-            let r = store_sqlite3.check_store(path)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "audit" {
-            let r = store_sqlite3.audit_scope(path, scope)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "export" {
-            let r = store_sqlite3.export_stdio(path, scope)?
-            if r.code != 0 {
-                std.sys.Stdio.eprintln(r.json)
-                store_sqlite3.exit_code(1)
-            }
-            return
-        }
-        if cmd == "hook" {
-            let r = store_sqlite3.wake_memories(path, scope, 9500)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "note" {
-            let text = ""
-            let custom_op_id: Option<str> = .None
-            let i: u64 = 1
-            while i < args.len() {
-                if args[i] == "--op-id" && i + 1 < args.len() {
-                    custom_op_id = .Some(args[i + 1].clone())
-                    i = i + 2
-                } else if text.is_empty() {
-                    text = args[i]
-                    i = i + 1
-                } else {
-                    i = i + 1
-                }
-            }
-            if text.is_empty() {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"note <text> [--op-id <id>]\"}}")?
-                return
-            }
-            if core.check_text(text) is .Some(rule) {
-                let rname = core.guard_rule_str(rule)
-                write_line("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")?
-                return
-            }
-            let ts = store_sqlite3.now_epoch_ms()
-            let id = make_id(ts, text)
-            let op_id = match custom_op_id { .Some(v) => v, .None => "op-${id}" }
-            let r = store_sqlite3.note_memory(path, scope, text, id, op_id, "uid-blood", "blood", "cli", "local", "localhost", "agent", 0, ts)?
-            write_line(r.json)?
-            if r.code != 0 { store_sqlite3.exit_code(1) }
-            return
-        }
-        if cmd == "supersede" {
-            let target = ""
-            let text = ""
-            let custom_op_id: Option<str> = .None
-            let trust = "owner"
-            let i: u64 = 1
-            while i < args.len() {
-                if args[i] == "--op-id" && i + 1 < args.len() {
-                    custom_op_id = .Some(args[i + 1].clone())
-                    i = i + 2
-                } else if args[i] == "--trust" && i + 1 < args.len() {
-                    trust = args[i + 1]
-                    i = i + 2
-                } else if target.is_empty() {
-                    target = args[i]
-                    i = i + 1
-                } else if text.is_empty() {
-                    text = args[i]
-                    i = i + 1
-                } else {
-                    i = i + 1
-                }
-            }
-            if target.is_empty() || text.is_empty() {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"supersede <id> <text> [--op-id <id>] [--trust <t>]\"}}")?
-                return
-            }
-            if core.check_text(text) is .Some(rule) {
-                let rname = core.guard_rule_str(rule)
-                write_line("{\"ok\":false,\"error\":{\"code\":\"guard\",\"rule\":\"${rname}\"}}")?
-                return
-            }
-            let ts = store_sqlite3.now_epoch_ms()
-            let nid = make_id(ts, text)
-            let oid = match custom_op_id { .Some(v) => v, .None => "op-${nid}" }
-            let r = store_sqlite3.supersede_memory(path, scope, target, nid, text, oid, "uid-blood", trust, ts)?
-            write_line(r.json)?
-            if r.code != 0 { store_sqlite3.exit_code(1) }
-            return
-        }
-        if cmd == "find" {
-            if args.len() < 2 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"find <query>\"}}")?
-                return
-            }
-            let r = store_sqlite3.find_memories(path, scope, args[1], 10)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "brief" {
-            if args.len() < 2 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"brief <topic>\"}}")?
-                return
-            }
-            let r = store_sqlite3.brief_memories(path, scope, args[1], 9500)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "wake" {
-            let r = store_sqlite3.wake_memories(path, scope, 9500)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "recall" {
-            let r = store_sqlite3.recall_memories(path, scope, 20)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "zoom" {
-            if args.len() < 2 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"zoom <id>\"}}")?
-                return
-            }
-            let r = store_sqlite3.zoom_memory(path, scope, args[1], 0)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "retract" {
-            if args.len() < 2 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"retract <id> [--trust <t>]\"}}")?
-                return
-            }
-            let trust = "owner"
-            let i: u64 = 2
-            while i < args.len() {
-                if args[i] == "--trust" && i + 1 < args.len() {
-                    trust = args[i + 1]
-                    i = i + 2
-                } else {
-                    i = i + 1
-                }
-            }
-            let r = store_sqlite3.retract_memory(path, scope, args[1], "uid-blood", trust)?
-            write_line(r.json)?
-            if r.code != 0 { store_sqlite3.exit_code(1) }
-            return
-        }
-        if cmd == "redact" {
-            if args.len() < 2 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"redact <id>\"}}")?
-                return
-            }
-            let r = store_sqlite3.redact_memory(path, scope, args[1], "uid-blood")?
-            write_line(r.json)?
-            if r.code != 0 { store_sqlite3.exit_code(1) }
-            return
-        }
-        if cmd == "--bench-find" {
-            if args.len() < 3 {
-                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"--bench-find <query> <runs>\"}}")?
-                return
-            }
-            let runs = std.num.parse_i64(args[2]) catch { _ => 50 }
-            let r = store_sqlite3.bench_find(path, scope, args[1], runs)?
-            write_line(r.json)?
-            return
-        }
-        if cmd == "--guard-check" {
+        if args.len() > 0 && args[0] == "--guard-check" {
             if args.len() < 2 {
                 write_line("{\"ok\":false}")?
+                store_sqlite3.exit_code(2)
                 return
             }
             match core.check_text(args[1]) {
@@ -413,6 +582,519 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             }
             return
         }
-        write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"unknown command\"}}")?
+        if args.len() > 0 && args[0] == "--bench-find" {
+            if args.len() < 3 {
+                write_line("{\"ok\":false,\"error\":{\"code\":\"usage\",\"message\":\"--bench-find <query> <runs>\"}}")?
+                store_sqlite3.exit_code(2)
+                return
+            }
+            let sc = get_scopes()?
+            if !sc.ok {
+                emit_error(true, "no-scope", sc.error_rule, sc.error_msg, 2)?
+                return
+            }
+            let runs = std.num.parse_i64(args[2]) catch { _ => 50 }
+            let r = store_sqlite3.bench_find(sc.store_path, sc.session, args[1], runs)?
+            write_line(r.json)?
+            return
+        }
+
+        // Scan before `--` for `--json`, `--help`, `-h`
+        let sep_idx: u64 = args.len()
+        let si: u64 = 0
+        while si < args.len() {
+            if args[si] == "--" {
+                sep_idx = si
+                break
+            }
+            si = si + 1
+        }
+        let json_mode = false
+        let has_help = false
+        let first_word = ""
+        let hi: u64 = 0
+        while hi < sep_idx {
+            let a = args[hi]
+            if a == "--json" {
+                json_mode = true
+            } else if a == "--help" || a == "-h" {
+                has_help = true
+            } else if first_word.is_empty() {
+                first_word = a.clone()
+            }
+            hi = hi + 1
+        }
+        if has_help {
+            let target = if is_known_cmd(first_word) { first_word } else { "" }
+            print_help(target)?
+            return
+        }
+
+        // Strip leading `--json` only before command name
+        let start: u64 = 0
+        while start < args.len() && args[start] == "--json" {
+            start = start + 1
+        }
+        if start >= args.len() {
+            emit_usage(json_mode, "missing-command", "no command given; see relembra --help")?
+            return
+        }
+        let cmd = args[start]
+
+        // M7: hook is strictly fail-open even on malformed/unknown flags (exit 0 + at most 1 stderr line).
+        if cmd == "hook" {
+            let h_budget: i64 = 9500
+            let h_bad = ""
+            match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
+                .Some(eb) => {
+                    if !eb.is_empty() {
+                        let parsed_eb: i64 = std.num.parse_i64(eb) catch { _ => -1 }
+                        if parsed_eb < 1 || parsed_eb > 1000000 {
+                            eprint_line("relembra hook: skipped invalid RELEMBRA_WAKE_BUDGET")
+                            return
+                        }
+                        h_budget = parsed_eb
+                    }
+                },
+                .None => {},
+            }
+            let h_status: i64 = 0
+            let hi2 = start + 1
+            while hi2 < args.len() {
+                let ha = args[hi2]
+                if ha == "--json" {
+                    hi2 = hi2 + 1
+                    continue
+                }
+                if ha == "--status-only" {
+                    h_status = 1
+                    hi2 = hi2 + 1
+                    continue
+                }
+                if ha == "--budget" {
+                    if hi2 + 1 >= args.len() {
+                        h_bad = "--budget (missing value)".clone()
+                        break
+                    }
+                    let parsed_b: i64 = std.num.parse_i64(args[hi2 + 1]) catch { _ => -1 }
+                    if parsed_b < 1 || parsed_b > 1000000 {
+                        h_bad = "--budget".clone()
+                        break
+                    }
+                    h_budget = parsed_b
+                    hi2 = hi2 + 2
+                    continue
+                }
+                if starts_at(ha, 0, "--budget=") {
+                    let bv = ha[9..ha.len()]
+                    let parsed_b: i64 = std.num.parse_i64(bv) catch { _ => -1 }
+                    if parsed_b < 1 || parsed_b > 1000000 {
+                        h_bad = ha.clone()
+                        break
+                    }
+                    h_budget = parsed_b
+                    hi2 = hi2 + 1
+                    continue
+                }
+                h_bad = ha.clone()
+                break
+            }
+            if !h_bad.is_empty() {
+                eprint_line("relembra hook: skipped invalid argument ${h_bad}")
+                return
+            }
+            let hsc = get_scopes()?
+            if !hsc.ok || hsc.session.is_empty() {
+                eprint_line("relembra hook: skipped (${hsc.error_code})")
+                return
+            }
+            let hjm: i64 = if json_mode { 1 } else { 0 }
+            let hr = store_sqlite3.cli_hook(hsc.store_path, "", hsc.session, hsc.global, h_budget, h_status, hjm)?
+            if hr.code != 0 {
+                let hmsg = json_get_str(hr.json, "message")
+                eprint_line("relembra hook: ${hmsg}")
+            }
+            return
+        }
+
+        if cmd == "help" {
+            let topic = ""
+            let ti = start + 1
+            while ti < args.len() {
+                let a = args[ti]
+                if a == "--json" && ti < sep_idx {
+                    ti = ti + 1
+                    continue
+                }
+                if !topic.is_empty() {
+                    emit_usage(json_mode, "extra-argument", "help takes at most 1 argument")?
+                    return
+                }
+                topic = a.clone()
+                ti = ti + 1
+            }
+            if !topic.is_empty() && !is_known_cmd(topic) {
+                emit_usage(json_mode, "unknown-command", "unknown command: ${topic}")?
+                return
+            }
+            print_help(topic)?
+            return
+        }
+
+        if cmd == "--version" {
+            let vi = start + 1
+            while vi < args.len() {
+                let a = args[vi]
+                if a == "--json" && vi < sep_idx {
+                    vi = vi + 1
+                    continue
+                }
+                emit_usage(json_mode, "extra-argument", "--version takes no argument")?
+                return
+            }
+            if json_mode {
+                write_line("{\"ok\":true,\"data\":{\"version\":\"${CLI_VERSION}\",\"runtime\":\"blood 0.0.25\"}}")?
+            } else {
+                write_line("relembra ${CLI_VERSION}")?
+            }
+            return
+        }
+
+        if !is_known_cmd(cmd) {
+            emit_usage(json_mode, "unknown-command", "unknown command: ${cmd}")?
+            return
+        }
+
+        // Parse command args & flags strictly
+        let positionals = Vec.new<str>()
+        let flags = Vec.new<FlagEntry>()
+        let i = start + 1
+        while i < args.len() {
+            let arg = args[i]
+            if arg == "--" {
+                let j = i + 1
+                while j < args.len() {
+                    positionals.push(args[j].clone())
+                    j = j + 1
+                }
+                break
+            }
+            if arg == "--json" {
+                i = i + 1
+                continue
+            }
+            if !is_dash_arg(arg) || arg == "-" {
+                positionals.push(arg.clone())
+                i = i + 1
+                continue
+            }
+            let eq = find_byte(arg, 61)
+            let fname = match eq { .Some(k) => arg[0..k], .None => arg }
+            let (declared, takes_val, repeatable) = flag_is_declared(cmd, fname)
+            if !declared {
+                emit_usage(json_mode, "unknown-flag", "${cmd} takes no flag ${fname}")?
+                return
+            }
+            if !repeatable && has_flag(flags.clone(), fname) {
+                emit_usage(json_mode, "repeated-flag", "${fname} may be given once")?
+                return
+            }
+            if !takes_val {
+                if eq is .Some(_) {
+                    emit_usage(json_mode, "unexpected-value", "${fname} takes no value")?
+                    return
+                }
+                flags.push(FlagEntry { name: fname.clone(), val: "" })
+                i = i + 1
+            } else {
+                match eq {
+                    .Some(k) => {
+                        let v = arg[(k + 1)..arg.len()]
+                        flags.push(FlagEntry { name: fname.clone(), val: v.clone() })
+                        i = i + 1
+                    },
+                    .None => {
+                        if i + 1 >= args.len() || args[i + 1] == "--" || args[i + 1] == "--json" {
+                            emit_usage(json_mode, "missing-value", "${fname} needs a value")?
+                            return
+                        }
+                        flags.push(FlagEntry { name: fname.clone(), val: args[i + 1].clone() })
+                        i = i + 2
+                    },
+                }
+            }
+        }
+
+        let (pmin, pmax) = pos_bounds(cmd)
+        if positionals.len() > pmax {
+            let msg = if cmd == "note" || cmd == "supersede" || cmd == "summarize" || cmd == "handoff" {
+                "${cmd} takes the text as one argument; quote it"
+            } else {
+                "${cmd} takes at most ${pmax} argument(s)"
+            }
+            emit_usage(json_mode, "extra-argument", msg)?
+            return
+        }
+        if positionals.len() < pmin {
+            emit_usage(json_mode, "missing-argument", "usage: ${cmd_usage_line(cmd)}")?
+            return
+        }
+
+        // Commands that do not require git/scope/store
+        if cmd == "instructions" {
+            if json_mode {
+                let et = core.escape_json(core.AGENT_INSTRUCTIONS_TEXT)
+                write_line("{\"ok\":true,\"data\":{\"text\":\"${et}\"}}")?
+            } else {
+                write_line(core.AGENT_INSTRUCTIONS_TEXT)?
+            }
+            return
+        }
+        if cmd == "setup" {
+            let agents_nl = flag_vals_nl(flags.clone(), "--agent")
+            let apply: i64 = if has_flag(flags.clone(), "--apply") { 1 } else { 0 }
+            let uninst: i64 = if has_flag(flags.clone(), "--uninstall") { 1 } else { 0 }
+            let status_only: i64 = if has_flag(flags.clone(), "--status-only") { 1 } else { 0 }
+            let jm: i64 = if json_mode { 1 } else { 0 }
+            let r = store_sqlite3.setup("", agents_nl, apply, uninst, status_only, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+
+        // Resolve workspace scope & store path
+        let sc = get_scopes()?
+        let jm: i64 = if json_mode { 1 } else { 0 }
+
+        if cmd == "doctor" {
+            let se = if sc.ok { "" } else {
+                if sc.error_msg.is_empty() { sc.error_code } else { sc.error_msg }
+            }
+            let r = store_sqlite3.cli_doctor(sc.store_path, "", sc.session, sc.global, se, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+
+        require_scope(sc, json_mode)?
+
+        if cmd == "mcp" {
+            run_mcp_stdio(sc)?
+            return
+        }
+
+        let env_agent = env_or("RELEMBRA_AGENT", "unknown")
+        let env_harness = env_or("RELEMBRA_HARNESS", "cli")
+        let env_model = env_or("RELEMBRA_MODEL", "unknown")
+        let host = store_sqlite3.hostname()
+
+        if cmd == "init" {
+            let r = store_sqlite3.cli_init(sc.store_path, sc.session, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "handoff" {
+            let action = positionals[0]
+            let pos_text: Option<str> = if positionals.len() >= 2 { .Some(positionals[1].clone()) } else { .None }
+            let rev = match flag_val(flags.clone(), "--rev") { .Some(v) => v, .None => "" }
+            let ag = match flag_val(flags.clone(), "--agent") { .Some(v) => v, .None => env_agent.clone() }
+            let ttl_ms: i64 = match flag_val(flags.clone(), "--ttl") {
+                .Some(v) => parse_ttl_ms(v, json_mode)?,
+                .None => 0,
+            }
+            let text = ""
+            if action == "save" {
+                text = read_text_or_stdin(pos_text, 8192, json_mode)?
+            } else if pos_text is .Some(_) {
+                emit_usage(json_mode, "extra-argument", "handoff ${action} takes no text argument")?
+                return
+            }
+            if action != "save" && action != "resume" && action != "take" && action != "done" {
+                emit_usage(json_mode, "bad-value", "usage: ${cmd_usage_line(cmd)}")?
+                return
+            }
+            if (action == "take" || action == "done") && rev.is_empty() {
+                emit_usage(json_mode, "missing-flag", "handoff ${action} requires --rev <id>")?
+                return
+            }
+            let r = store_sqlite3.handoff(sc.store_path, "", sc.session, action, text, rev, ag, ttl_ms, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "note" {
+            let pos_text: Option<str> = if positionals.len() >= 1 { .Some(positionals[0].clone()) } else { .None }
+            let text = read_text_or_stdin(pos_text, 280, json_mode)?
+            let pin: i64 = if has_flag(flags.clone(), "--pin") { 1 } else { 0 }
+            let ag = match flag_val(flags.clone(), "--agent") { .Some(v) => v, .None => env_agent.clone() }
+            let ha = match flag_val(flags.clone(), "--harness") { .Some(v) => v, .None => env_harness.clone() }
+            let mo = match flag_val(flags.clone(), "--model") { .Some(v) => v, .None => env_model.clone() }
+            let sr = match flag_val(flags.clone(), "--source") { .Some(v) => v, .None => "" }
+            let tr = match flag_val(flags.clone(), "--trust") { .Some(v) => v, .None => "" }
+            let oid = match flag_val(flags.clone(), "--op-id") { .Some(v) => v, .None => "" }
+            let r = store_sqlite3.cli_note(sc.store_path, sc.session, text, pin, ag, ha, mo, host, sr, tr, oid, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "find" {
+            let q = join_spaces(positionals)
+            let lim: i64 = match flag_val(flags.clone(), "--limit") {
+                .Some(v) => parse_pos_int(v, "--limit", 100, json_mode)?,
+                .None => 10,
+            }
+            let r = store_sqlite3.cli_find(sc.store_path, sc.session, sc.global, q, lim, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "recall" {
+            let lim: i64 = match flag_val(flags.clone(), "--limit") {
+                .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
+                .None => 20,
+            }
+            let inc_ret: i64 = if has_flag(flags.clone(), "--retracted") { 1 } else { 0 }
+            let r = store_sqlite3.cli_recall(sc.store_path, sc.session, sc.global, lim, inc_ret, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "wake" {
+            let budget: i64 = match flag_val(flags.clone(), "--budget") {
+                .Some(v) => parse_pos_int(v, "--budget", 1000000, json_mode)?,
+                .None => {
+                    match std.sys.Env.var("RELEMBRA_WAKE_BUDGET") {
+                        .Some(eb) => if eb.is_empty() { 9500 } else { parse_pos_int(eb, "RELEMBRA_WAKE_BUDGET", 1000000, json_mode)? },
+                        .None => 9500,
+                    }
+                },
+            }
+            let r = store_sqlite3.cli_wake(sc.store_path, sc.session, sc.global, budget, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "brief" {
+            let topic = join_spaces(positionals)
+            let budget: i64 = match flag_val(flags.clone(), "--budget") {
+                .Some(v) => parse_pos_int(v, "--budget", 1000000, json_mode)?,
+                .None => 9500,
+            }
+            let r = store_sqlite3.cli_brief(sc.store_path, sc.session, sc.global, topic, budget, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "zoom" {
+            let r = store_sqlite3.cli_zoom(sc.store_path, sc.session, sc.global, positionals[0], jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "retract" {
+            let r = store_sqlite3.cli_retract(sc.store_path, sc.session, positionals[0], jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "redact" {
+            let r = store_sqlite3.cli_redact(sc.store_path, sc.session, positionals[0], jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "supersede" {
+            let target = positionals[0]
+            let pos_text: Option<str> = if positionals.len() >= 2 { .Some(positionals[1].clone()) } else { .None }
+            let text = read_text_or_stdin(pos_text, 280, json_mode)?
+            let pin: i64 = if has_flag(flags.clone(), "--pin") { 1 } else { 0 }
+            let ag = match flag_val(flags.clone(), "--agent") { .Some(v) => v, .None => env_agent.clone() }
+            let ha = match flag_val(flags.clone(), "--harness") { .Some(v) => v, .None => env_harness.clone() }
+            let mo = match flag_val(flags.clone(), "--model") { .Some(v) => v, .None => env_model.clone() }
+            let sr = match flag_val(flags.clone(), "--source") { .Some(v) => v, .None => "" }
+            let tr = match flag_val(flags.clone(), "--trust") { .Some(v) => v, .None => "" }
+            let oid = match flag_val(flags.clone(), "--op-id") { .Some(v) => v, .None => "" }
+            let r = store_sqlite3.cli_supersede(sc.store_path, sc.session, target, text, pin, ag, ha, mo, host, sr, tr, oid, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "pending" {
+            let lim: i64 = match flag_val(flags.clone(), "--limit") {
+                .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
+                .None => 100,
+            }
+            let r = store_sqlite3.cli_pending(sc.store_path, sc.session, lim, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "summarize" {
+            let sources_nl = flag_vals_nl(flags.clone(), "--of")
+            if sources_nl.is_empty() {
+                emit_usage(json_mode, "missing-flag", "summarize requires at least one --of <id>@<revision>")?
+                return
+            }
+            let pos_text: Option<str> = if positionals.len() >= 1 { .Some(positionals[0].clone()) } else { .None }
+            let text = read_text_or_stdin(pos_text, 280, json_mode)?
+            let ag = match flag_val(flags.clone(), "--agent") { .Some(v) => v, .None => env_agent.clone() }
+            let ha = match flag_val(flags.clone(), "--harness") { .Some(v) => v, .None => env_harness.clone() }
+            let mo = match flag_val(flags.clone(), "--model") { .Some(v) => v, .None => env_model.clone() }
+            let sr = match flag_val(flags.clone(), "--source") { .Some(v) => v, .None => "" }
+            let tr = match flag_val(flags.clone(), "--trust") { .Some(v) => v, .None => "" }
+            let oid = match flag_val(flags.clone(), "--op-id") { .Some(v) => v, .None => "" }
+            let r = store_sqlite3.cli_summarize(sc.store_path, sc.session, text, sources_nl, ag, ha, mo, host, sr, tr, oid, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "sweep" {
+            let days_raw = match flag_val(flags.clone(), "--max-age-days") {
+                .Some(v) => v,
+                .None => {
+                    emit_usage(json_mode, "missing-flag", "sweep requires --max-age-days <n>")?
+                    return
+                },
+            }
+            let days = parse_pos_int(days_raw, "--max-age-days", 36500, json_mode)?
+            let r = store_sqlite3.cli_sweep(sc.store_path, sc.session, days, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "check" {
+            let r = store_sqlite3.cli_check(sc.store_path, sc.session, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "audit" {
+            let md_path = match flag_val(flags.clone(), "--md") { .Some(v) => v, .None => "" }
+            let r = store_sqlite3.cli_audit(sc.store_path, sc.session, sc.global, md_path, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "mcp-config" {
+            let ev: i64 = if has_flag(flags.clone(), "--env-vars") { 1 } else { 0 }
+            let r = store_sqlite3.cli_mcp_config(sc.store_path, sc.session, sc.global, ev, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "export" {
+            let after = match flag_val(flags.clone(), "--after") { .Some(v) => v, .None => "" }
+            let lim: i64 = match flag_val(flags.clone(), "--limit") {
+                .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
+                .None => 0,
+            }
+            let r = store_sqlite3.export_page(sc.store_path, sc.session, after, lim, jm)?
+            finish_cli_res(r, json_mode)?
+            return
+        }
+        if cmd == "import" {
+            let pid = store_sqlite3.principal_id()
+            match flag_val(flags.clone(), "--optmem") {
+                .Some(dir_path) => {
+                    if positionals.len() > 0 {
+                        emit_usage(json_mode, "extra-argument", "import --optmem takes no file argument")?
+                        return
+                    }
+                    let r = store_sqlite3.import_optmem(sc.store_path, sc.session, dir_path, pid, env_agent, env_harness, env_model, host, jm)?
+                    finish_cli_res(r, json_mode)?
+                },
+                .None => {
+                    if positionals.len() != 1 {
+                        emit_usage(json_mode, "missing-argument", "usage: ${cmd_usage_line(cmd)}")?
+                        return
+                    }
+                    let r = store_sqlite3.import_jsonl(sc.store_path, sc.session, positionals[0], pid, jm)?
+                    finish_cli_res(r, json_mode)?
+                },
+            }
+            return
+        }
     }
 }

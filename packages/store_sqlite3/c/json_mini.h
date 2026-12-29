@@ -2,6 +2,7 @@
 #define RB_JSON_MINI_H
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ typedef struct {
 struct JVal {
     JKind kind;
     int b;
+    int is_int;
     int64_t num;
     char *str;
     size_t str_len;
@@ -116,6 +118,7 @@ static inline char *j_parse_raw_str(const char **p, size_t *out_len) {
                 uint32_t u1 = 0;
                 if (!j_hex4(*p, &u1)) { free(buf); return NULL; }
                 *p += 4;
+                if (u1 == 0) { free(buf); return NULL; } /* reject embedded NUL */
                 if (u1 >= 0xd800 && u1 <= 0xdbff && (*p)[0] == '\\' && (*p)[1] == 'u') {
                     uint32_t u2 = 0;
                     if (j_hex4(*p + 2, &u2) && u2 >= 0xdc00 && u2 <= 0xdfff) {
@@ -223,15 +226,28 @@ static inline JVal *j_parse_val(const char **p, int depth) {
     }
     if (**p == '-' || isdigit((unsigned char)**p)) {
         char *end = NULL;
-        v->num = strtoll(*p, &end, 10);
+        errno = 0;
+        long long parsed = strtoll(*p, &end, 10);
         if (end == *p) { free(v); return NULL; }
+        int is_safe_int = (errno != ERANGE &&
+                           parsed >= -9007199254740991LL &&
+                           parsed <= 9007199254740991LL);
         /* Consume optional fraction/exponent */
-        if (*end == '.') { end++; while (isdigit((unsigned char)*end)) end++; }
-        if (*end == 'e' || *end == 'E') {
+        if (*end == '.') {
+            is_safe_int = 0;
             end++;
-            if (*end == '+' || *end == '-') end++;
+            if (!isdigit((unsigned char)*end)) { free(v); return NULL; }
             while (isdigit((unsigned char)*end)) end++;
         }
+        if (*end == 'e' || *end == 'E') {
+            is_safe_int = 0;
+            end++;
+            if (*end == '+' || *end == '-') end++;
+            if (!isdigit((unsigned char)*end)) { free(v); return NULL; }
+            while (isdigit((unsigned char)*end)) end++;
+        }
+        v->num = (int64_t)parsed;
+        v->is_int = is_safe_int;
         *p = end;
         v->kind = J_NUM;
         return v;
