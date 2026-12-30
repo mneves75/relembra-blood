@@ -5,13 +5,6 @@ typedef struct {
     int pending;
 } ScrubMark;
 
-int rb_sdk_schema(sqlite3 *db) {
-    int version;
-    if (rb_schema_version_of(db, &version) != SQLITE_OK) return RB_ERR_SQLITE;
-    if (version > RB_LATEST_SCHEMA) return RB_ERR_SCHEMA_NEW;
-    return version == RB_LATEST_SCHEMA ? RB_OK : RB_ERR_SQLITE;
-}
-
 static int scrub_mark(sqlite3 *db, ScrubMark *mark) {
     sqlite3_stmt *s;
     const char *sql = "SELECT redacted,scrubbed FROM wal_scrub WHERE id=1";
@@ -25,27 +18,15 @@ static int scrub_mark(sqlite3 *db, ScrubMark *mark) {
     return sqlite3_finalize(s) == SQLITE_OK ? rc : RB_ERR_WAL_SCRUB;
 }
 
-/* A concurrent commit can raise redacted even after the checkpoint succeeds.
-   Only acknowledge the generation observed before truncation. */
-static int acknowledge_scrub(sqlite3 *db, int64_t before) {
-    sqlite3_stmt *s;
-    const char *sql = "UPDATE wal_scrub SET scrubbed=max(scrubbed,?) WHERE id=1";
-    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK) return RB_ERR_WAL_SCRUB;
-    int rc = sqlite3_bind_int64(s, 1, before);
-    if (rc == SQLITE_OK) rc = sqlite3_step(s);
-    int done = sqlite3_finalize(s);
-    return rc == SQLITE_DONE && done == SQLITE_OK ? RB_OK : RB_ERR_WAL_SCRUB;
-}
-
 static int scrub(sqlite3 *db, ScrubMark *mark) {
-    int rc = rb_sdk_schema(db);
+    int rc = rb_current_schema(db);
     if (rc) return rc;
     rc = scrub_mark(db, mark);
     if (rc || !mark->pending) return rc;
     if (rb_run_wal_checkpoint_truncate(db) == RB_OK) {
-        rc = rb_sdk_schema(db);
-        if (rc) return rc;
-        if (!acknowledge_scrub(db, mark->redacted)) {
+        rc = rb_acknowledge_scrub(db, mark->redacted);
+        if (rc == RB_ERR_SCHEMA_NEW) return rc;
+        if (!rc) {
             /* Only the acknowledgement itself need remain in the WAL. */
             (void)rb_run_wal_checkpoint_truncate(db);
         }
@@ -119,7 +100,7 @@ static int publish(sqlite3 *db, int64_t before, int stage_fd, const char *dest) 
     int rc = rb_begin_immediate_retry(db, 0);
     if (rc) return rc;
     ScrubMark after;
-    rc = rb_sdk_schema(db);
+    rc = rb_current_schema(db);
     if (!rc) rc = scrub_mark(db, &after);
     if (!rc && (after.pending || after.redacted != before)) rc = RB_ERR_WAL_SCRUB;
     if (!rc && linkat(stage_fd, "backup.db", AT_FDCWD, dest, 0)) rc = errno == EEXIST ? RB_ERR_CONFLICT : RB_ERR_IO;

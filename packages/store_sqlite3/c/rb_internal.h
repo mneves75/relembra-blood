@@ -181,7 +181,6 @@ int rb_sdk_encode(SBuf *out, const JVal *v);
 int rb_sdk_read(RbDb *db, const char *op, const JVal *a, SBuf *out);
 int rb_sdk_write(RbDb *db, const char *op, const JVal *a, SBuf *out);
 int rb_sdk_sqlite(RbDb *db, const char *op, const JVal *a, SBuf *out);
-int rb_sdk_schema(sqlite3 *db);
 
 /* Time / UTF-8 / Crypto / Validation (shim.c) */
 int64_t rb_now_epoch_ms(void);
@@ -235,6 +234,8 @@ int rb_mkdir_p_0700(const char *dir);
 int rb_create_owner_only(const char *path, const char **out_rule);
 int rb_exec_sql(sqlite3 *db, const char *sql);
 int rb_schema_version_of(sqlite3 *db, int *out_ver);
+int rb_current_schema(sqlite3 *db);
+int rb_acknowledge_scrub(sqlite3 *db, int64_t before);
 int rb_begin_immediate_retry(sqlite3 *db, int timeout_ms);
 int rb_open_hardened_db(const char *path, int create_if_missing, sqlite3 **out_db, const char **out_rule, const char **out_msg);
 int rb_local_read(const char *path, int timeout_ms, sqlite3 **out_db, int *out_fallback, int diagnostic);

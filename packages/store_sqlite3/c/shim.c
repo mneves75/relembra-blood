@@ -739,6 +739,36 @@ int rb_begin_immediate_retry(sqlite3 *db, int timeout_ms) {
     }
 }
 
+int rb_current_schema(sqlite3 *db) {
+    int version;
+    if (rb_schema_version_of(db, &version) != SQLITE_OK) return RB_ERR_SQLITE;
+    if (version > RB_LATEST_SCHEMA) return RB_ERR_SCHEMA_NEW;
+    return version == RB_LATEST_SCHEMA ? RB_OK : RB_ERR_SQLITE;
+}
+
+/* A concurrent commit can raise redacted even after the checkpoint succeeds.
+   Only acknowledge the generation observed before truncation. */
+static int update_scrub_marker(sqlite3 *db, int64_t before) {
+    sqlite3_stmt *s;
+    const char *sql = "UPDATE wal_scrub SET scrubbed=max(scrubbed,?) WHERE id=1";
+    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL) != SQLITE_OK) return RB_ERR_WAL_SCRUB;
+    int rc = sqlite3_bind_int64(s, 1, before);
+    if (rc == SQLITE_OK) rc = sqlite3_step(s);
+    int done = sqlite3_finalize(s);
+    return rc == SQLITE_DONE && done == SQLITE_OK ? RB_OK : RB_ERR_WAL_SCRUB;
+}
+
+int rb_acknowledge_scrub(sqlite3 *db, int64_t before) {
+    int rc = rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS);
+    if (rc) return rc;
+    /* A peer may upgrade between the checkpoint and this write. */
+    rc = rb_current_schema(db);
+    if (!rc) rc = update_scrub_marker(db, before);
+    if (!rc && rb_exec_sql(db, "COMMIT") == SQLITE_OK) return RB_OK;
+    rb_exec_sql(db, "ROLLBACK");
+    return rc ? rc : RB_ERR_WAL_SCRUB;
+}
+
 static const char *SCHEMA_V1 =
     "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, memory_id TEXT NOT NULL, scope TEXT NOT NULL, body TEXT NOT NULL) STRICT;"
     "CREATE INDEX events_by_memory ON events (memory_id);"
@@ -873,22 +903,9 @@ int rb_open_hardened_db(const char *path, int create_if_missing, sqlite3 **out_d
         sqlite3_finalize(sc);
     }
     if (s_red > s_scr) {
-        int cleared = 0;
-        if (rb_run_wal_checkpoint_truncate(db) == RB_OK && rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) == RB_OK) {
-            if (sqlite3_prepare_v2(db, "UPDATE wal_scrub SET scrubbed = max(scrubbed, ?) WHERE id = 1", -1, &sc, NULL) == SQLITE_OK) {
-                sqlite3_bind_int64(sc, 1, s_red);
-                if (sqlite3_step(sc) == SQLITE_DONE) {
-                    sqlite3_finalize(sc);
-                    if (rb_exec_sql(db, "COMMIT") == SQLITE_OK) cleared = rb_run_wal_checkpoint_truncate(db) == RB_OK;
-                    else rb_exec_sql(db, "ROLLBACK");
-                } else {
-                    sqlite3_finalize(sc);
-                    rb_exec_sql(db, "ROLLBACK");
-                }
-            } else {
-                rb_exec_sql(db, "ROLLBACK");
-            }
-        }
+        int cleared = rb_run_wal_checkpoint_truncate(db) == RB_OK &&
+                      rb_acknowledge_scrub(db, s_red) == RB_OK &&
+                      rb_run_wal_checkpoint_truncate(db) == RB_OK;
         if (!cleared) fprintf(stderr, "relembra: scrub pending for -wal\n");
     }
     *out_db = db;
@@ -1016,20 +1033,7 @@ int rb_run_wal_scrub_and_vacuum(sqlite3 *db, const char *path, int *out_swapped)
         sqlite3_close(db);
         return RB_ERR_WAL_SCRUB;
     }
-    if (rb_begin_immediate_retry(db, RB_BUSY_TIMEOUT_MS) != RB_OK) {
-        sqlite3_close(db);
-        return RB_ERR_WAL_SCRUB;
-    }
-    if (sqlite3_prepare_v2(db, "UPDATE wal_scrub SET scrubbed = max(scrubbed, ?) WHERE id = 1", -1, &s, NULL) != SQLITE_OK) {
-        rb_exec_sql(db, "ROLLBACK");
-        sqlite3_close(db);
-        return RB_ERR_WAL_SCRUB;
-    }
-    sqlite3_bind_int64(s, 1, red_before);
-    st = sqlite3_step(s);
-    sqlite3_finalize(s);
-    if (st != SQLITE_DONE || rb_exec_sql(db, "COMMIT") != SQLITE_OK) {
-        rb_exec_sql(db, "ROLLBACK");
+    if (rb_acknowledge_scrub(db, red_before) != RB_OK) {
         sqlite3_close(db);
         return RB_ERR_WAL_SCRUB;
     }
