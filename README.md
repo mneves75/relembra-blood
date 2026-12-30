@@ -200,11 +200,13 @@ Blood binary. See [the changelog](CHANGELOG.md) for release-specific changes.
 
 Build the macOS arm64 binary with the workspace toolchain as shown above.
 On Apple Silicon, `scripts/build-linux.sh` cross-compiles the same source for
-x86-64 Linux using LLVM 22 and Zig 0.17.1. It targets glibc 2.38 and links
-against the system `libsqlite3.so.0`. The script verifies the hashes of two
-Debian packages before extracting the SQLite headers and link library into a
-private build cache. It never installs these packages on the host. Set
-`LLVM_BIN` to the LLVM bin directory and `LINUX_CACHE` to reuse that cache.
+x86-64 Linux using LLVM and LLD 22. It verifies seven Debian 13 packages
+against pinned SHA-256 values, then extracts the C headers, startup objects
+and libraries into a temporary sysroot. No system installation is required.
+The executable loads the target's `libsqlite3.so.0` at runtime.
+Set `LLVM_BIN` to the LLVM bin directory, `LLD` to the path of `ld.lld`
+and `LINUX_CACHE` to reuse verified downloads. For a clean checkout run
+`blood pkg fetch` first and check that `package.lock` is unchanged.
 Check the resulting binary on Linux before release, including its local
 SQLite path and the optional PostgreSQL connection.
 

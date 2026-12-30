@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# Blood supplies sources and flags from package.blood. Use LLVM for Blood IR
-# and Zig's cross libc and startup objects for the C sources and final link.
+# Use the same Linux headers, C runtime and linker for Blood IR and native C.
 set -euo pipefail
 args=()
-ir=false
+link=true
 while (( $# )); do
     case "$1" in
-        # Zig cc rejects Clang's end-of-options separator. Blood passes
-        # absolute paths for the source files that follow it.
-        --) ;;
         --target=*|-march=*|-mcpu=*) ;;
         -target|--target) shift ;;
-        *.ll) args+=("$1"); ir=true ;;
+        -c) args+=("$1"); link=false ;;
         *) args+=("$1") ;;
     esac
     shift
 done
-if "$ir"; then
-    exec "$LLVM_BIN/clang" --target=x86_64-unknown-linux-gnu -march=x86-64 "${args[@]}"
+if "$link"; then
+    args=("--ld-path=$LLD" "${args[@]}")
 fi
-exec zig cc -target x86_64-linux-gnu.2.38 -mcpu=baseline -I"$LINUX_CACHE" -L"$LINUX_CACHE" "${args[@]}"
+exec "$LLVM_BIN/clang" --target=x86_64-unknown-linux-gnu -march=x86-64 \
+    --sysroot="$LINUX_SYSROOT" --gcc-toolchain="$LINUX_SYSROOT/usr" "${args[@]}"

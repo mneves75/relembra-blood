@@ -62,8 +62,8 @@
       "id": "review",
       "command": "git diff --check origin/main...HEAD && gitleaks git --redact=100",
       "expected": "Clean candidate and separate standards and spec reviews",
-      "status": "pending",
-      "evidence": null
+      "status": "passed",
+      "evidence": "Independent reviews identified eight fixes. A separate verification confirmed the fixes and requested explicit proof of native execution. The retained tarball now prints the verified digest inside both successful Blood branches. Both consumers reject 0.4.0."
     },
     {
       "id": "durable",
@@ -96,9 +96,16 @@
     {
       "id": "package",
       "command": "node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
-      "expected": "Native read-only, no-clobber backup, reopen and Unicode framing in the installed package",
+      "expected": "Both installed consumers verify the host, native SQLite read-only, private backup, reopen and Unicode",
       "status": "passed",
-      "evidence": "Node 26.15.0 and Bun 1.4.4 exercised the macOS build. Both rejected the previous executable. The same retained archive and executable hashes were verified before and after."
+      "evidence": "Node 26.15.0 and Bun 1.4.4 verified tarball 46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952 with Blood 5ea6097a35fa0f5f47da2b9d564dc147c2cb35bab6b115e8fe113284fa98e1cc. Both rejected the 0.4.0 control."
+    },
+    {
+      "id": "linux",
+      "command": "scripts/build-linux.sh && \"$LLVM_BIN/llvm-readelf\" -V -d bin/relembra-linux-x64",
+      "expected": "x86-64 baseline with declared dynamic libraries, valid identity and no cross-bot fallback",
+      "status": "passed",
+      "evidence": "Blood 0.0.25 and Clang/LLD 22.1.8. ELF 0476b6611ee11192490fb27149a8151b22416a26f4090b9d30f0822cf590458f, GLIBC through 2.38, libsqlite3.so.0, libc and libm. Four Linux consumers passed. Two report driver unavailable as expected."
     }
   ]
 }

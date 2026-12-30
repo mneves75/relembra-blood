@@ -46,7 +46,8 @@ remove temporary files. Long-running callbacks hold their database locks until
 they finish. Read-only SQLite access refuses writes and does not migrate a file.
 If the last writer has closed and SQLite removed its WAL sidecars, a live
 read-only snapshot can be unavailable. The adapter reports `snapshot-unavailable`
-without retrying a writable open. A newer peer schema forbids writes, exposure
+without retrying a writable open. A read-only open also reports this code if
+the schema version differs from the supported one. A newer peer schema forbids writes, exposure
 recording and backup on an already-open handle.
 
 ## Verification
