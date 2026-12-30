@@ -178,6 +178,7 @@ const char *rb_rc_to_code(int rc);
 int rb_sdk_encode(SBuf *out, const JVal *v);
 int rb_sdk_read(RbDb *db, const char *op, const JVal *a, SBuf *out);
 int rb_sdk_write(RbDb *db, const char *op, const JVal *a, SBuf *out);
+int rb_sdk_sqlite(RbDb *db, const char *op, const JVal *a, SBuf *out);
 
 /* Time / UTF-8 / Crypto / Validation (shim.c) */
 int64_t rb_now_epoch_ms(void);

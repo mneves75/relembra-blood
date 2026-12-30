@@ -8,6 +8,7 @@ typedef struct {
     RbDb *db;
     Mode mode;
     int scrub;
+    int read_only;
 } Session;
 
 int rb_sdk_encode(SBuf *out, const JVal *v) {
@@ -39,6 +40,11 @@ int rb_sdk_encode(SBuf *out, const JVal *v) {
 }
 
 static int connect_store(Session *s, int create) {
+    if (s->read_only) {
+        int fallback = 0;
+        int rc = rb_db_read(s->path, RB_BUSY_TIMEOUT_MS, &s->db, &fallback, 0);
+        return fallback ? RB_ERR_NO_STORE : rc;
+    }
     const char *rule = NULL, *message = NULL;
     return rb_db_open(s->path, create, &s->db, &rule, &message);
 }
@@ -48,6 +54,9 @@ static int open_session(Session *s) {
     if (!backend || rb_backend() == RB_INVALID_BACKEND) return RB_ERR_ARG;
     if (rb_backend() == RB_LOCAL) {
         const char *home = getenv("RELEMBRA_HOME");
+        const char *access = getenv("RELEMBRA_SQLITE_ACCESS");
+        if (access && strcmp(access, "read-only")) return RB_ERR_ARG;
+        s->read_only = access != NULL;
         if (!home || home[0] != '/' || strlen(home) + sizeof("/relembra.db") > sizeof(s->path))
             return RB_ERR_ARG;
         int rc = rb_resolve_store_path(NULL, s->path, sizeof(s->path));
@@ -68,6 +77,7 @@ static void discard(Session *s) {
 static int begin(Session *s, const JVal *args, SBuf *out) {
     const char *mode = j_str(args, "mode");
     if (!mode || s->mode != IDLE) return RB_ERR_ARG;
+    if (s->read_only && strcmp(mode, "read")) return RB_ERR_STATE;
     if (!s->db) {
         int rc = connect_store(s, 0);
         if (rc) return rc;
@@ -87,15 +97,15 @@ static int begin(Session *s, const JVal *args, SBuf *out) {
 }
 
 static int commit(Session *s) {
+    Mode mode = s->mode;
     int rc = rb_db_commit(s->db, RB_OK);
     if (rc) return rc;
     s->db->reading = 0;
     s->mode = IDLE;
-    if (s->scrub) {
-        int swapped = 0;
-        s->scrub = 0;
-        rc = rb_db_after_erase(s->db, s->path, &swapped);
-        s->db = NULL;
+    if (s->db->local && mode != READ && s->scrub) {
+        /* A pinned reader can delay physical removal after the logical commit.
+           The persistent marker is retried on later writes, close and open. */
+        s->scrub = rb_sdk_sqlite(s->db, "scrub", NULL, NULL) != RB_OK;
     }
     return rc;
 }
@@ -112,7 +122,13 @@ static int dispatch(Session *s, const JVal *req, SBuf *out) {
     if (!op || !a || a->kind != J_OBJ) return RB_ERR_ARG;
     if (!strcmp(op, "rollback")) { discard(s); return RB_OK; }
     if (!strcmp(op, "begin")) return begin(s, a, out);
-    if (s->mode == IDLE) return RB_ERR_STATE;
+    if (s->mode == IDLE) {
+        if (!s->db) {
+            int rc = connect_store(s, 0);
+            if (rc) return rc;
+        }
+        return rb_sdk_sqlite(s->db, op, a, out);
+    }
     if (!strcmp(op, "commit")) return commit(s);
     if (s->mode == EXPOSURE || !strcmp(op, "recordExposure")) {
         if (s->mode != EXPOSURE || strcmp(op, "recordExposure")) return RB_ERR_STATE;
@@ -150,7 +166,7 @@ static int handle_line(Session *s, const SBuf *line) {
     j_free(req);
     if (out.oom) rc = RB_ERR_IO;
     if (s->db && s->db->error) rc = s->db->error;
-    if (rc) discard(s);
+    if (rc && (s->mode != IDLE || (s->db && s->db->error))) discard(s);
     int failed = reply(rc, &out);
     rb_sb_free(&out);
     return failed;

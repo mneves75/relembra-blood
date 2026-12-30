@@ -14,9 +14,9 @@ const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
 if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
 const version = spawnSync(tsBin, ["--version"], { encoding: "utf8" });
 const help = spawnSync(tsBin, ["--help"], { encoding: "utf8" });
-if (version.status !== 0 || version.stdout.trim() !== "relembra 1.0.0-beta.22" ||
+if (version.status !== 0 || version.stdout.trim() !== "relembra 1.0.0-beta.23" ||
     help.status !== 0 || !help.stdout.includes("relembra audit")) {
-  throw Error("Set TS_BIN to the TypeScript CLI built from 3bee39b");
+  throw Error("Set TS_BIN to the TypeScript CLI built from v1.0.0-beta.23 sources");
 
 }
 const dir = mkdtempSync(join(tmpdir(), "rb-diff-"));
