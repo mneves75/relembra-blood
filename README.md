@@ -2,6 +2,39 @@
 
 Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI with native storage for SQLite schema 6 and PostgreSQL schema 4.
 
+## Use from Node or Bun
+
+The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23)
+exposes `relembra/blood` in 1.0.0-beta.23. Supply an absolute path to the verified
+0.5.0 executable. The package does not install or locate a binary for you.
+
+```ts
+import { createRelembra } from "relembra";
+import { openBloodStore } from "relembra/blood";
+
+const store = await openBloodStore({ executable, backend: "sqlite", home });
+try {
+  const memory = createRelembra({ store, policy });
+  await memory.note(context, { scope: "project-a", text: "Tests need TZ=UTC.", provenance });
+} finally {
+  await store.close();
+}
+```
+
+The host supplies `policy`, authenticated context and provenance. Use an absolute
+`home` directory. The database file is `relembra.db`. For an existing safe SQLite
+snapshot, `readOnly: true` prohibits writes and creation. A writable SQLite handle
+supports `dataVersion()`, `walScrubPending()` and no-clobber `backup(path)`.
+For PostgreSQL, pass `{ executable, backend: "postgres", url, schema }`.
+The child owns its libpq connection. Applications passing a pool or custom SQL
+client to `relembra/postgres` can keep that adapter.
+
+The application can use the package's normal policy, IDs, fencing, promotion,
+retention, export, import, audit, erasure and pi-durable APIs with this store.
+The JavaScript host runs callbacks and ranking choices. The native executable
+persists each transaction, including the term index, in the selected database.
+See [host integration](docs/STORE.md) for failure handling and trust boundaries.
+
 ## Native PostgreSQL
 
 SQLite remains the default. Set `RELEMBRA_BACKEND=postgres` and a
@@ -112,7 +145,7 @@ Run `bun scripts/handoff-bot-e2e.ts` after building `bin/relembra`.
 
 Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression indexes (`memories_by_origin`), lacks `PRAGMA secure_delete = ON`, `PRAGMA data_version`, and `VACUUM INTO`, and defaults new files to `0644`.
 
-## Verified Results (Phases B0–B2)
+## Historical results (Phases B0–B2)
 
 - **B0 kill-gate (`scripts/b0-cross-runtime-check.sh`):** PASS (bidirectional Schema 6 interop Blood <-> TS, `memories_by_origin` intact, mode `0600`, symlink refusal, concurrent writers, `kill -9` crash recovery, `PRAGMA integrity_check = ok`, 0 canary bytes in raw `.db`/`-wal`/`-shm`, `walScrubPending = false`).
 - **B1 differential conformance (`scripts/diff-conformance.ts`):** PASS (10/10 guard cases, 6/6 pt-BR/en queries, byte-identical `wake`, 5/5 JSONL export records).
@@ -124,38 +157,41 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
   - Warm 20,000-memory `find` (posting-list index, 100 runs): **1.292 ms** median, **1.857 ms** p95 (target `<= 50 ms`).
   - Cold 20,000-memory `find` (25 runs): **10.01 ms** median (**23.06 ms** p95) vs Bun AOT **30.31 ms** median (**79.75 ms** p95).
 
-## CLI and MCP compatibility
+## CLI, MCP and library compatibility
 
-The reference is the Relembra TypeScript CLI built from `3bee39b`, a sibling checkout
-at `../relembra`. Both that commit and npm `1.0.0-beta.22` report the same version.
-The npm release predates audit and setup. Build the native CLI into `bin/relembra` and the reference CLI
-into the sibling's `bin/relembra` or set `TS_BIN` to its executable path. Never use
-the ambient default as the reference. Run with isolated synthetic stores.
-For the launcher tests, set `RELEMBRA_SYNC_BIN` to the sync executable and
-install `relembra-agy-hook` and `relembra-sim.ts` under `~/.local/bin`.
+The reference is the TypeScript 1.0.0-beta.23 source. Build both binaries from
+their checkouts. Set `TS_ROOT` to the reference checkout and `TS_BIN` to its
+`bin/relembra`. Run the following with disposable synthetic data only. Install
+the reference dependencies with its `scripts/init.sh` first. The optional launcher
+check also needs the local agy, sim and sync launchers and `RELEMBRA_SYNC_BIN`.
 
 ```sh
+export BLOOD_TOOLCHAIN=0.0.25
+blood check
+blood test
+blood build relembra_cli.main --release -o bin/relembra
 bun scripts/mcp-contract.ts
 bun scripts/audit-parity.ts
 bun scripts/diff-conformance.ts
-bash scripts/b0-cross-runtime-check.sh
+TS_REPO="$TS_ROOT" bash scripts/b0-cross-runtime-check.sh
 bun scripts/handoff-bot-e2e.ts
-bun scripts/b3-dropin-e2e.ts  # also needs the local agy, sim and sync launchers
-(cd bin && shasum -a 256 relembra > relembra.sha256)
-export RELEMBRA_BINARY="$PWD/bin/relembra" RELEMBRA_REQUIRE_BINARY=1
-preload="$PWD/scripts/native-version.test-preload.ts"
-cd ../relembra
-bun install --frozen-lockfile --ignore-scripts
-bun test ./test/cli
-bun test --preload "$preload" test/cli/mcp.test.ts test/cli/help.test.ts \
-  -t 'revision field gating|server/discover answers|version prints the version'
-bun eval/main.ts -- "$RELEMBRA_BINARY" --eval-candidate
+node scripts/cli-parity.ts
+bun scripts/b3-dropin-e2e.ts
+python3 scripts/postgres-e2e.py
+bun scripts/upstream.ts
+native="$PWD/bin/relembra"
+(cd "$TS_ROOT" && bun eval/main.ts -- "$native" --eval-candidate)
 ```
 
-The original TypeScript suite expects a SQLite-only executable. Its binary inspection
-rejects the PostgreSQL store lock, and six cases check the TypeScript version. The focused
-rerun expects Blood's own version, `0.4.0`, without changing the executable.
-The help footer points to the TS CLI reference. This comparison covers the
-standalone CLI, stdio MCP tools and the local SQLite format. It does not
-exercise separate npm APIs or a PostgreSQL deployment. Recheck the generated
-tool catalog on each reference change with `bun scripts/mcp-contract.ts --write`.
+The upstream runner checks the executable's own version, the reference help URL
+and the native storage profile. It then exercises the same durable Store cases
+with independent SQLite file and PostgreSQL table readers. The PostgreSQL suite
+uses a disposable Docker container. The standalone integration script uses an
+isolated local cluster. Recheck the ten MCP tool definitions after every reference
+change. Regenerate the catalog with `bun scripts/mcp-contract.ts --write`.
+
+The two products have separate release numbers. Native PostgreSQL for CLI and
+MCP and explicitly bound non-Git bot handoffs are Blood extensions. The TypeScript
+CLI remains SQLite-only. Running JavaScript integrations requires a JavaScript
+host. Neither JavaScript nor an npm installation is needed by the standalone
+Blood binary. See [the changelog](CHANGELOG.md) for release-specific changes.

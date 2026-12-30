@@ -1,0 +1,53 @@
+# Native storage for applications
+
+Use `openBloodStore` from `relembra/blood` with Blood 0.5.0 and
+[the TypeScript 1.0.0-beta.23 host](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23).
+The binding is the supported JavaScript API. Its private pipe protocol can change
+with the two packages. The npm package does not ship a copy of the executable.
+
+## Boundaries
+
+The owner of the application supplies the absolute executable, one database and
+the policy that maps authenticated callers to scopes. Give unrelated principals
+separate databases or OS users when they must not trust each other. The native
+store port is a privileged database handle. Never expose it as an MCP tool or
+construct its configuration from tool input. A bot key selects a handoff slot
+only. It does not replace application authorization.
+
+The child inherits only the selected storage configuration from the binding.
+PostgreSQL credentials belong in the trusted host's configuration. The pipe
+contains memory text and must stay private. No network listener is opened.
+The process does not interpret host-provided SQL or launch a JavaScript engine.
+The existing MCP and command entry points do not cross this pipe.
+
+## Transaction lifetime
+
+1. Open a handle for one database. In SQLite `home` is an absolute directory
+   and the file is `relembra.db`. PostgreSQL needs a URL and the optional schema
+   name. A missing libpq installation fails the open.
+2. Pass the store to the usual memory service. For direct transactions use
+   only the supplied transaction object inside its callback. One handle queues
+   concurrent operations. Independent handles coordinate through database locks.
+3. A successful callback commits after all its accepted operations finish.
+   A thrown exception rolls back. Requests made on an expired transaction fail.
+   A broken pipe before commit closes the transaction. A lost commit reply can
+   mean the write already succeeded. Use the original operation ID and inputs to
+   reconcile it. Never retry with a fresh ID solely because a reply was lost.
+4. Await `close()` in a `finally` block. SQLite checkpoints after redaction.
+   Release stale readers if `walScrubPending()` reports outstanding work.
+   Backup refuses occupied destinations and unresolved redactions. PostgreSQL
+   removes application-visible copies. Physical page cleanup, logs, backups
+   and replicas follow the database operator's retention policy.
+
+A handle uses one process and a single outstanding pipe request. An individual
+request can be at most 64 MiB. The host stops a child that does not reply within
+60 seconds. Long-running application callbacks hold their database locks until
+they finish. Read-only SQLite access refuses writes and does not migrate a file.
+
+## Verification
+
+Run `bun scripts/upstream.ts` with `TS_ROOT` set to the reference checkout. The
+same conformance cases exercise both durable adapters. The observers inspect
+committed event rows, SQLite files and PostgreSQL table contents independently
+of the binding. Use the retained package archive for the Node and Bun smoke
+checks in the [host release procedure](https://github.com/mneves75/relembra/blob/v1.0.0-beta.23/docs/RELEASE.md#native-compatibility).

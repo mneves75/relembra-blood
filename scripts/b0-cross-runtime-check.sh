@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BLOOD_BIN="$ROOT/bin/relembra"
-TS_REPO="${TS_REPO:-$ROOT/../relembra}"
+TS_REPO="${TS_REPO:-${TS_ROOT:-$ROOT/../relembra}}"
 TS_BIN="${TS_BIN:-$TS_REPO/bin/relembra}"
 test -x "$TS_BIN" && test "$("$TS_BIN" --version)" = "relembra 1.0.0-beta.23" &&
     [[ "$("$TS_BIN" --help)" == *"relembra audit"* ]] || {
@@ -17,6 +17,7 @@ trap 'rm -rf "$WORK"' EXIT
 echo "=== 1. Bidirectional Schema 6 interop (Blood <-> TS) ==="
 export RELEMBRA_HOME="$WORK/store"
 export RELEMBRA_SCOPE="$SCOPE"
+export RELEMBRA_BACKEND=sqlite
 
 "$BLOOD_BIN" init --json | grep -q '"created":true'
 "$BLOOD_BIN" check --json | grep -q '"schemaVersion":6'

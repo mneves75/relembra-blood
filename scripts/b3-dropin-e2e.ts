@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
-const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
+const tsBin = process.env.TS_BIN ?? resolve(process.env.TS_ROOT ?? resolve(root, "../relembra"), "bin/relembra");
 if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
 const version = spawnSync(tsBin, ["--version"], { encoding: "utf8" });
 const help = spawnSync(tsBin, ["--help"], { encoding: "utf8" });

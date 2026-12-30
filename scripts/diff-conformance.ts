@@ -2,15 +2,17 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { findGuardViolation } from "../../relembra/src/guard.js";
-import { rank } from "../../relembra/src/ranking.js";
-import { createRelembra } from "../../relembra/src/relembra.js";
-import { renderMemory } from "../../relembra/src/render.js";
-import { openSqliteStore } from "../../relembra/src/sqlite/index.js";
+
+const tsRoot = resolve(process.env.TS_ROOT ?? resolve(import.meta.dir, "../../relembra"));
+const { findGuardViolation } = await import(resolve(tsRoot, "src/guard.ts"));
+const { rank } = await import(resolve(tsRoot, "src/ranking.ts"));
+const { createRelembra } = await import(resolve(tsRoot, "src/relembra.ts"));
+const { renderMemory } = await import(resolve(tsRoot, "src/render.ts"));
+const { openSqliteStore } = await import(resolve(tsRoot, "src/sqlite/index.ts"));
 
 const root = resolve(import.meta.dirname, "..");
 const bloodBin = join(root, "bin", "relembra");
-const tsBin = process.env.TS_BIN ?? resolve(root, "../relembra/bin/relembra");
+const tsBin = process.env.TS_BIN ?? resolve(tsRoot, "bin/relembra");
 if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
 const version = spawnSync(tsBin, ["--version"], { encoding: "utf8" });
 const help = spawnSync(tsBin, ["--help"], { encoding: "utf8" });

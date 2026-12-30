@@ -1,5 +1,12 @@
 # Security policy
 
+The optional application binding runs an absolute executable as the local OS
+user. Verify its release digest and keep both pipes private. The Store protocol
+provides database-owner access. Only the trusted host should open it. Do not
+log raw requests, connection strings, environment dumps or memory bodies.
+Keep the binary outside directories controlled by an untrusted workspace.
+See [host integration](docs/STORE.md) for transaction and retry semantics.
+
 Use the latest published Blood release. Fixes land on the main branch and ship
 in a subsequent release. To report a security problem, contact the repository
 maintainer through [GitHub private reporting](https://github.com/mneves75/relembra-blood/security/advisories/new).
