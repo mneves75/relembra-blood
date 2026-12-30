@@ -141,19 +141,24 @@ try {
   cli({ ...checkout, RELEMBRA_HANDOFF_KEY: "" }, ["resume"], "bad-scope", git);
   cli({ RELEMBRA_HANDOFF_KEY: "noScope" }, ["save", "invalid"], "no-scope", git);
   assert.equal(cli(checkout, ["done", "--rev", original.revision], undefined, git).state, "done");
-  const expired = cli(a, ["save", "expires", "--ttl", "1h"]);
   const store = new Database(join(home, "handoffs/active.db"));
   try {
-    store.run("UPDATE active SET body=json_set(body, '$.expiresAt', ?) WHERE revision=?",
-      ["2000-01-01T00:00:00.000Z", expired.revision]);
-    cli(a, ["take", "--rev", next.revision], "not-found");
-    cli(a, ["done", "--rev", next.revision], "op-conflict");
-    assert(store.query("SELECT 1 FROM active WHERE revision=?").get(expired.revision));
+    const present = store.query("SELECT 1 FROM active WHERE revision=?");
+    for (const action of ["take", "done"]) {
+      const expired = cli(a, ["save", "expires", "--ttl", "1h"]);
+      store.run("UPDATE active SET body=json_set(body, '$.expiresAt', ?) WHERE revision=?",
+        ["2000-01-01T00:00:00.000Z", expired.revision]);
+      cli(a, ["resume"], "not-found");
+      assert(present.get(expired.revision));
+      cli(a, [action, "--rev", next.revision], "not-found");
+      assert.equal(present.get(expired.revision), null);
+      cli(a, ["done", "--rev", expired.revision], "op-conflict");
+    }
   } finally {
     store.close();
   }
   const fresh = cli(a, ["save", "new task"]);
-  cli(a, ["done", "--rev", expired.revision], "op-conflict");
+  cli(a, ["done", "--rev", next.revision], "op-conflict");
   assert.equal(cli(a, ["done", "--rev", fresh.revision]).state, "done");
   console.log("PASS: Git drift, independent Git and bot slots, no implicit scope");
 } finally {
