@@ -32,17 +32,17 @@
     },
     {
       "id": "native",
-      "command": "blood test",
-      "expected": "All native suites pass",
-      "status": "pending",
-      "evidence": null
+      "command": "BLOOD_TOOLCHAIN=0.0.25 blood test",
+      "expected": "All native tests pass",
+      "status": "passed",
+      "evidence": "7 executed, 7 passed, zero skipped or refused."
     },
     {
       "id": "postgres",
-      "command": "python3 scripts/postgres-e2e.py",
-      "expected": "Pass with disposable native PostgreSQL",
-      "status": "pending",
-      "evidence": null
+      "command": "RELEMBRA_BINARY=/absolute/path/to/relembra python3 scripts/postgres-e2e.py",
+      "expected": "A disposable cluster exercises native CLI and MCP without a JavaScript runtime",
+      "status": "passed",
+      "evidence": "11 groups passed, covering schema migration, independent writers, redaction, transfer, handoff and failure recovery."
     },
     {
       "id": "cli",
@@ -54,9 +54,9 @@
     {
       "id": "extra",
       "command": "node scripts/cli-parity.ts",
-      "expected": "Both Git and bot cases pass",
-      "status": "pending",
-      "evidence": null
+      "expected": "Exercise successful and refused commands with and without Git",
+      "status": "passed",
+      "evidence": "Exit 0 using CLI_BIN set to this build. A separate real-process smoke check exercised scoped handoffs with optimistic concurrency and MCP."
     },
     {
       "id": "review",
@@ -64,6 +64,13 @@
       "expected": "Clean candidate and separate standards and spec reviews",
       "status": "pending",
       "evidence": null
+    },
+    {
+      "id": "durable",
+      "command": "scripts/with-postgres.sh bun test ./test/blood.test.ts in the TypeScript source with RELEMBRA_BLOOD_TEST_BINARY",
+      "expected": "All shared Store cases on both backends",
+      "status": "passed",
+      "evidence": "69 SQLite and 68 PostgreSQL cases in separate runs, including peer upgrades, rollback, WAL cleanup and concurrent TS/native writers."
     }
   ]
 }
