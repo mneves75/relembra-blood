@@ -162,14 +162,14 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 The reference is the TypeScript 1.0.0-beta.23 source. Build both binaries from
 their checkouts. Set `TS_ROOT` to the reference checkout and `TS_BIN` to its
 `bin/relembra`. Run the following with disposable synthetic data only. Install
-the reference dependencies with its `scripts/init.sh` first. The optional launcher
+the reference dependencies with its `scripts/init.sh` first. In this checkout,
+`scripts/init.sh` checks the version declarations, runs Blood checks and tests,
+then builds `bin/relembra` and its installer sidecar `bin/relembra.sha256`.
+The optional launcher
 check also needs the local agy, sim and sync launchers and `RELEMBRA_SYNC_BIN`.
 
 ```sh
-export BLOOD_TOOLCHAIN=0.0.25
-blood check
-blood test
-blood build relembra_cli.main --release -o bin/relembra
+scripts/init.sh
 bun scripts/mcp-contract.ts
 bun scripts/audit-parity.ts
 bun scripts/diff-conformance.ts

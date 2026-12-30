@@ -6,6 +6,9 @@ args=()
 ir=false
 while (( $# )); do
     case "$1" in
+        # Zig cc rejects Clang's end-of-options separator. Blood passes
+        # absolute paths for the source files that follow it.
+        --) ;;
         --target=*|-march=*|-mcpu=*) ;;
         -target|--target) shift ;;
         *.ll) args+=("$1"); ir=true ;;
