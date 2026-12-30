@@ -198,6 +198,16 @@ Blood binary. See [the changelog](CHANGELOG.md) for release-specific changes.
 
 ## Release verification
 
+Build the macOS arm64 binary with the workspace toolchain as shown above.
+On Apple Silicon, `scripts/build-linux.sh` cross-compiles the same source for
+x86-64 Linux using LLVM 22 and Zig 0.17.1. It targets glibc 2.38 and links
+against the system `libsqlite3.so.0`. The script verifies the hashes of two
+Debian packages before extracting the SQLite headers and link library into a
+private build cache. It never installs these packages on the host. Set
+`LLVM_BIN` to the LLVM bin directory and `LINUX_CACHE` to reuse that cache.
+Check the resulting binary on Linux before release, including its local
+SQLite path and the optional PostgreSQL connection.
+
 For a release, keep the reviewed SHA256SUMS in the ignored directory
 `.scratch/security-gate/<commit>/`. Stage the same manifest, `relembra-darwin-arm64`
 and `relembra-linux-x64` together in its `assets/` subdirectory. Run
