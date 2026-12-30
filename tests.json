@@ -46,10 +46,10 @@
     },
     {
       "id": "cli",
-      "command": "bun scripts/upstream.ts",
-      "expected": "Shared CLI and both durable adapters pass",
-      "status": "pending",
-      "evidence": null
+      "command": "RELEMBRA_BINARY=$BLOOD_BIN RELEMBRA_REQUIRE_BINARY=1 RELEMBRA_BLOOD_TEST_BINARY=$BLOOD_BIN bun test ./test/cli --timeout 30000",
+      "expected": "Check the exact native binary in the TypeScript suite with its installer checksum",
+      "status": "passed",
+      "evidence": "282 passed across 22 files with 8743 assertions. The initial temporary fixture lacked the checksum, Bun preload and MCP client. Restored the frozen inputs and ran every file."
     },
     {
       "id": "extra",
@@ -71,6 +71,34 @@
       "expected": "All shared Store cases on both backends",
       "status": "passed",
       "evidence": "69 SQLite and 68 PostgreSQL cases in separate runs, including peer upgrades, rollback, WAL cleanup and concurrent TS/native writers."
+    },
+    {
+      "id": "comparison",
+      "command": "bun scripts/diff-conformance.ts && bash scripts/b0-cross-runtime-check.sh && bun scripts/b3-dropin-e2e.ts",
+      "expected": "Guard, ranking, wake, migrations, handoffs, MCP and launchers agree",
+      "status": "passed",
+      "evidence": "10 guard cases, 6 queries, byte-identical wake, 5 export records, B0 cross-runtime pass and 11/11 drop-in groups. The launcher run used real launchers and isolated synthetic stores."
+    },
+    {
+      "id": "bot",
+      "command": "bun scripts/handoff-bot-e2e.ts && bun scripts/audit-parity.ts",
+      "expected": "Review isolation, expiry, hint privacy and report parity",
+      "status": "passed",
+      "evidence": "Compared both executables on expired revisions. Resume leaves the checkpoint hidden, while take or done remove the expired row and report not-found."
+    },
+    {
+      "id": "eval",
+      "command": "bun eval/main.ts -- \"$BLOOD_BIN\" --eval-candidate",
+      "expected": "The TypeScript evaluator accepts the native release",
+      "status": "passed",
+      "evidence": "40 cases in two languages. Zero failures and zero leaks in find, brief or wake."
+    },
+    {
+      "id": "package",
+      "command": "node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
+      "expected": "Native read-only, no-clobber backup, reopen and Unicode framing in the installed package",
+      "status": "passed",
+      "evidence": "Node 26.15.0 and Bun 1.4.4 exercised the macOS build. Both rejected the previous executable. The same retained archive and executable hashes were verified before and after."
     }
   ]
 }
