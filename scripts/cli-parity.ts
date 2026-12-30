@@ -32,6 +32,7 @@ try {
     run(["init"]);
     reject(["handoff", "save", "draft", "--agent", ""], 1, "guard", "blank");
     reject(["handoff", "save", "draft", "--rev", ""], 1, "op-conflict");
+    reject(["handoff", "save", "draft\rsecond"], 1, "guard", "multi-line");
     const { revision } = run(["handoff", "save", "draft", "--ttl", "60s"]).data;
     for (const args of [
       ["done", "--rev", revision, "--ttl", "1h"],
@@ -55,6 +56,13 @@ try {
     run(["handoff", "done", "--rev", revision]);
     if (kind !== "git") continue;
 
+    reject(["setup", "--agent", ""], 2, "usage", "bad-value");
+    reject(["setup", "--agent", "codex\ncursor"], 2, "usage", "bad-value");
+    assert.deepEqual(run(["setup", "--agent", " Codex ", "--agent", "CODEX"]), run(["setup", "--agent", "codex"]));
+    reject(["audit", "--md", ""], 2, "usage", "bad-value");
+    reject(["export", "--after", ""], 2, "invalid-argument", "cursor:malformed");
+    reject(["note", "draft", "--pin", "--pin=x"], 2, "usage", "unexpected-value");
+    reject(["note", "draft", "--agent", "x", "--agent"], 2, "usage", "missing-value");
     const id = run(["note", "first"]).data.memory.id;
     for (const args of [["note", "draft"], ["supersede", id, "draft"], ["summarize", "draft", "--of", id + "@1"]]) {
       reject([...args, "--trust", ""], 2, "usage", "bad-value");
@@ -64,10 +72,13 @@ try {
       reject(["note", "draft", "--" + field, ""], 1, "provenance", field + ":blank");
     }
     reject(["summarize", "draft"], 2, "usage", "missing-value");
-    for (const ref of ["", id + "@01", id + "@+1"]) {
+    for (const ref of ["", id + "@01", id + "@+1", id + "@1\n"]) {
       reject(["summarize", "draft", "--of", ref], 2, "usage", "bad-value");
     }
     reject(["summarize", "draft", "--of", id + "@1\n" + id + "@2"], 2, "invalid-argument", "memory-id:multi-line");
+    for (const revision of [1, 2]) {
+      reject(["summarize", "duplicate", "--of", id + "@1", "--of", id + "@" + revision], 2, "invalid-argument");
+    }
     reject(["sweep"], 2, "usage", "missing-value");
     reject(["import", "file", "--optmem", "dir"], 2, "usage", "missing-argument");
     for (let i = 2; i <= 51; i++) run(["note", "sample " + i]);

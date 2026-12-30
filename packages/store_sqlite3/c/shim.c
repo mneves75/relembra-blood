@@ -2990,10 +2990,14 @@ int64_t rb_sqlite_cli_summarize(const char *path, const char *scope, const char 
     const char *gr = rb_find_guard_violation(text, RB_MAX_MEMORY_BYTES);
     if (gr) return rb_write_cli_err(err_buf, err_cap, RB_ERR_GUARD, "guard", gr, "guard rejected summary text");
     char **items = NULL; size_t ni = 0;
+    size_t supplied = 0;
+    for (const char *s = sources_nl; s && *s; s++) if (s == sources_nl || *s == '\n') supplied++;
+    if (supplied > RB_MAX_SUMMARY_SOURCES)
+        return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "bad-value", "summarize takes at most 100 --of sources");
     rb_split_scopes(sources_nl, &items, &ni);
-    if (ni == 0 || ni > RB_MAX_SUMMARY_SOURCES) {
+    if (ni == 0) {
         rb_free_scopes(items, ni);
-        return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", ni ? "bad-value" : "missing-value", "summarize needs 1..100 --of <id>@<rev>");
+        return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "missing-value", "summarize needs --of <id>@<revision>");
     }
     SourceRev *srs = calloc(ni, sizeof(SourceRev));
     for (size_t i = 0; i < ni; i++) {
@@ -3011,7 +3015,19 @@ int64_t rb_sqlite_cli_summarize(const char *path, const char *scope, const char 
         srs[i].revision = rv;
     }
     rb_free_scopes(items, ni);
-    for (size_t i = 0; i < ni; i++) for (size_t j = i + 1; j < ni; j++) if (strcmp(srs[i].memory_id, srs[j].memory_id) > 0) { SourceRev t = srs[i]; srs[i] = srs[j]; srs[j] = t; }
+    /* rb_split_scopes folds identical entries. Distinct revisions of the same
+       memory also count as duplicates. Both cases must fail before writing. */
+    for (size_t i = 0; i < ni; i++) {
+        for (size_t j = i + 1; j < ni; j++) {
+            if (strcmp(srs[i].memory_id, srs[j].memory_id) > 0) {
+                SourceRev t = srs[i]; srs[i] = srs[j]; srs[j] = t;
+            }
+        }
+        if (ni != supplied || (i && !strcmp(srs[i-1].memory_id, srs[i].memory_id))) {
+            free(srs);
+            return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "invalid-argument", NULL, "a summary lists each source once");
+        }
+    }
 
     const char *tr = (trust && trust[0]) ? trust : "agent";
     if (strcmp(tr, "owner") != 0 && strcmp(tr, "agent") != 0 && strcmp(tr, "untrusted") != 0) {

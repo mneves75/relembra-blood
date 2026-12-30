@@ -1389,8 +1389,9 @@ static int validate_handoff_text(const char *text, const char **out_rule) {
     if (!has_nonspace) { *out_rule = "blank"; return RB_ERR_GUARD; }
     const char *p = text;
     while (*p) {
-        const char *nl = strpbrk(p, "\r\n");
+        const char *nl = strchr(p, '\n');
         size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+        if (nl && ll && p[ll - 1] == '\r') ll--;
         if (ll > 0) {
             char *line = malloc(ll + 1);
             if (!line) { *out_rule = "oom"; return RB_ERR_IO; }
@@ -1400,8 +1401,7 @@ static int validate_handoff_text(const char *text, const char **out_rule) {
             if (rule) { *out_rule = rule; return RB_ERR_GUARD; }
         }
         if (!nl) break;
-        if (nl[0] == '\r' && nl[1] == '\n') p = nl + 2;
-        else p = nl + 1;
+        p = nl + 1;
     }
     return RB_OK;
 }
@@ -2226,6 +2226,9 @@ int64_t rb_sqlite_setup(const char *cwd, const char *agents_nl, int64_t apply,
     int first = 1;
     for (size_t i = 0; i < na; i++) {
         char fp[PATH_MAX];
+        int repeated = 0;
+        for (size_t j = 0; j < i; j++) if (strcasecmp(agents[j], agents[i]) == 0) repeated = 1;
+        if (repeated) continue;
         if (strcasecmp(agents[i], "claude-code") == 0) {
             snprintf(fp, sizeof(fp), "%s/.claude/settings.json", actual_cwd);
             setup_json_agent("claude-code", fp, cmd, (int)apply, (int)uninstall, 1, (int)status_only, 0, &arr, &first, &text_out);
