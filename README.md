@@ -135,13 +135,13 @@ or isolate ordinary memories in a shared scope. Keep the process environment and
 store under host control. The TypeScript CLI still requires Git.
 Run `bun scripts/handoff-bot-e2e.ts` after building `bin/relembra`.
 
-## Packages & Capability / FFI Boundary (Honest Disclosure)
+## Packages and native capabilities
 
 - `packages/core`: `caps: []` — pure guard, pt-BR/en accent-folded tokenizer/stemmer, BM25 constants, CaMeL XML escaping, UTF-8 byte-safe slicing, `AGENT_INSTRUCTIONS_TEXT`, overlap/one-time audit helpers. Zero `.Net`, zero `.Fs`, zero `.Process`, zero FFI.
 - `packages/verify_models`: `caps: []`, `test_caps: []` — exhaustive BFS models using Blood `pkg/verify` (`MemoryLifecycle`, `ErasureOutbox`, `AuthorityFence`, `OpIdIdempotency`) plus 4 fail-first `verify.breaks` mutation gates.
 - `packages/mcp`: `caps: []` — Blood `pkg/mcp` (`jsonrpc 0.1.0`, `mcp 0.1.0`) 10-tool catalog, session, and line framer.
 - `apps/relembra`: `caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]` — declares network access for PostgreSQL and builds a native CLI (`bin/relembra`).
-- `packages/store_sqlite3`: `caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]`, granted `allow_ffi: true` for its native layer (`c/db.c`, `c/postgres.c`, `c/shim.c`, `c/sys_workspace.c`, `c/transfer.c` and local headers) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
+- `packages/store_sqlite3`: `caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]`, granted `allow_ffi: true` for its native layer (`c/db.c`, `c/postgres.c`, the `c/sdk*.c` binding, `c/shim.c`, `c/sys_workspace.c`, `c/transfer.c` and local headers) linked against SQLite 3 with `-DSQLITE_OMIT_LOAD_EXTENSION`, `-DSQLITE_DQS=0`, `SQLITE_DBCONFIG_DEFENSIVE=1`, load-extension disabled, and DQS disabled at runtime. Native C code runs outside Blood's memory and capability checker.
 
 Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression indexes (`memories_by_origin`), lacks `PRAGMA secure_delete = ON`, `PRAGMA data_version`, and `VACUUM INTO`, and defaults new files to `0644`.
 
@@ -195,3 +195,13 @@ MCP and explicitly bound non-Git bot handoffs are Blood extensions. The TypeScri
 CLI remains SQLite-only. Running JavaScript integrations requires a JavaScript
 host. Neither JavaScript nor an npm installation is needed by the standalone
 Blood binary. See [the changelog](CHANGELOG.md) for release-specific changes.
+
+## Release verification
+
+For a release, keep the reviewed SHA256SUMS in the ignored directory
+`.scratch/security-gate/<commit>/`. Stage the same manifest, `relembra-darwin-arm64`
+and `relembra-linux-x64` together in its `assets/` subdirectory. Run
+`scripts/verify-live.sh staging` before publishing. After publication run
+`scripts/verify-live.sh production` to confirm the remote annotated tag points to
+HEAD and the two freshly downloaded binaries match the reviewed hashes. Supply
+a reviewed Git revision as the second argument to check a rollback candidate.

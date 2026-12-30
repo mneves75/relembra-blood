@@ -1,9 +1,69 @@
 {
   "candidate": "0.5.0",
   "baseline": "5e2a2a1",
-  "checks": {
-    "origin": "passed",
-    "nativeStore": "pending",
-    "release": "pending"
-  }
+  "checks": [
+    {
+      "id": "sync",
+      "command": "git fetch --all --prune --tags && git rev-list --left-right --count origin/main...HEAD",
+      "expected": "No missing upstream commits",
+      "status": "passed",
+      "evidence": "0 behind 5e2a2a1"
+    },
+    {
+      "id": "baseline",
+      "command": "relembra --store-stdio",
+      "expected": "Old binary refuses the new protocol",
+      "status": "passed",
+      "evidence": "Blood 0.4.0 returned unknown-command"
+    },
+    {
+      "id": "blood",
+      "command": "BLOOD_TOOLCHAIN=0.0.25 blood check",
+      "expected": "Valid workspace",
+      "status": "passed",
+      "evidence": "ok: check"
+    },
+    {
+      "id": "mcp",
+      "command": "bun scripts/mcp-contract.ts",
+      "expected": "Definitions match the TypeScript source",
+      "status": "passed",
+      "evidence": "10 tools matched"
+    },
+    {
+      "id": "native",
+      "command": "blood test",
+      "expected": "All native suites pass",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "postgres",
+      "command": "python3 scripts/postgres-e2e.py",
+      "expected": "Pass with disposable native PostgreSQL",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "cli",
+      "command": "bun scripts/upstream.ts",
+      "expected": "Shared CLI and both durable adapters pass",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "extra",
+      "command": "node scripts/cli-parity.ts",
+      "expected": "Both Git and bot cases pass",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "review",
+      "command": "git diff --check origin/main...HEAD && gitleaks git --redact=100",
+      "expected": "Clean candidate and separate standards and spec reviews",
+      "status": "pending",
+      "evidence": null
+    }
+  ]
 }
