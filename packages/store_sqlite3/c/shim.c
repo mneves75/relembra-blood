@@ -2993,16 +2993,19 @@ int64_t rb_sqlite_cli_summarize(const char *path, const char *scope, const char 
     rb_split_scopes(sources_nl, &items, &ni);
     if (ni == 0 || ni > RB_MAX_SUMMARY_SOURCES) {
         rb_free_scopes(items, ni);
-        return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "missing-value", "summarize needs 1..100 --of <id>@<rev>");
+        return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", ni ? "bad-value" : "missing-value", "summarize needs 1..100 --of <id>@<rev>");
     }
     SourceRev *srs = calloc(ni, sizeof(SourceRev));
     for (size_t i = 0; i < ni; i++) {
         char *at = strrchr(items[i], '@');
-        if (!at || at == items[i] || !at[1]) { free(srs); rb_free_scopes(items, ni); return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "bad-value", "--of takes <id>@<revision>"); }
+        if (!at || at == items[i] || at[1] < '1' || at[1] > '9' ||
+            strlen(at + 1) > 15 || strspn(at + 1, "0123456789") != strlen(at + 1)) {
+            free(srs); rb_free_scopes(items, ni);
+            return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "bad-value",
+                                    "--of takes <id>@<revision>, the revision a whole number from 1");
+        }
         *at = '\0';
-        char *endptr = NULL;
-        int64_t rv = strtoll(at + 1, &endptr, 10);
-        if (endptr == at + 1 || *endptr != '\0' || rv < 1 || rv > 9007199254740991LL) { free(srs); rb_free_scopes(items, ni); return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "usage", "bad-value", "invalid source revision"); }
+        int64_t rv = strtoll(at + 1, NULL, 10);
         if (invalid_id(items[i], err_buf, err_cap)) { free(srs); rb_free_scopes(items, ni); return RB_ERR_ARG; }
         snprintf(srs[i].memory_id, sizeof(srs[i].memory_id), "%s", items[i]);
         srs[i].revision = rv;
