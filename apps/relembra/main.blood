@@ -868,15 +868,19 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 emit_usage(json_mode, "unknown-flag", "${cmd} takes no flag ${fname}")?
                 return
             }
+            if !takes_val && eq is .Some(_) {
+                emit_usage(json_mode, "unexpected-value", "${fname} takes no value")?
+                return
+            }
+            if takes_val && eq is .None && (i + 1 >= args.len() || args[i + 1] == "--" || args[i + 1] == "--json") {
+                emit_usage(json_mode, "missing-value", "${fname} needs a value")?
+                return
+            }
             if !repeatable && has_flag(flags.clone(), fname) {
                 emit_usage(json_mode, "repeated-flag", "${fname} may be given once")?
                 return
             }
             if !takes_val {
-                if eq is .Some(_) {
-                    emit_usage(json_mode, "unexpected-value", "${fname} takes no value")?
-                    return
-                }
                 flags.push(FlagEntry { name: fname.clone(), val: "" })
                 i = i + 1
             } else {
@@ -887,10 +891,6 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                         i = i + 1
                     },
                     .None => {
-                        if i + 1 >= args.len() || args[i + 1] == "--" || args[i + 1] == "--json" {
-                            emit_usage(json_mode, "missing-value", "${fname} needs a value")?
-                            return
-                        }
                         flags.push(FlagEntry { name: fname.clone(), val: args[i + 1].clone() })
                         i = i + 2
                     },
@@ -924,7 +924,20 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             return
         }
         if cmd == "setup" {
-            let agents_nl = flag_vals_nl(flags.clone(), "--agent")
+            let agents_nl = ""
+            let ai: u64 = 0
+            while ai < flags.len() {
+                if flags[ai].name == "--agent" {
+                    let agent = flags[ai].val.trim()
+                    if agent.is_empty() || agent.contains("\n") {
+                        emit_usage(json_mode, "bad-value", "unknown setup agent")?
+                        return
+                    }
+                    if !agents_nl.is_empty() { agents_nl.push("\n") }
+                    agents_nl.push(agent)
+                }
+                ai = ai + 1
+            }
             let apply: i64 = if has_flag(flags.clone(), "--apply") { 1 } else { 0 }
             let uninst: i64 = if has_flag(flags.clone(), "--uninstall") { 1 } else { 0 }
             let status_only: i64 = if has_flag(flags.clone(), "--status-only") { 1 } else { 0 }
@@ -1013,6 +1026,11 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 let name = flags[i].name
                 let value = flags[i].val
                 if name == "--of" && value.contains("\n") {
+                    let newline = value.find("\n") catch { _ => 0 }
+                    if !value[newline..value.len()].contains("@") {
+                        emit_usage(json_mode, "bad-value", "--of takes <id>@<revision>, the revision a whole number from 1")?
+                        return
+                    }
                     emit_error(json_mode, "invalid-argument", "memory-id:multi-line", "invalid memory id", 2)?
                     return
                 }
@@ -1169,6 +1187,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         }
         if cmd == "audit" {
             let md_path = match flag_val(flags.clone(), "--md") { .Some(v) => v, .None => "" }
+            if has_flag(flags, "--md") && md_path.is_empty() {
+                emit_usage(json_mode, "bad-value", "invalid --md output path")?
+                return
+            }
             let r = store_sqlite3.cli_audit(sc.store_path, sc.session, sc.global, md_path, jm)?
             finish_cli_res(r, json_mode)?
             return
@@ -1184,6 +1206,10 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             let lim: i64 = match flag_val(flags.clone(), "--limit") {
                 .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
                 .None => 0,
+            }
+            if has_flag(flags, "--after") && after.is_empty() {
+                emit_error(json_mode, "invalid-argument", "cursor:malformed", "invalid export cursor", 2)?
+                return
             }
             let r = store_sqlite3.export_page(sc.store_path, sc.session, after, lim, jm)?
             finish_cli_res(r, json_mode)?
