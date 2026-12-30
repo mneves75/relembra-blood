@@ -1316,6 +1316,13 @@ static int git_snapshot(const char *git_bin, const char *git_path, const char *r
     return 1;
 }
 
+static int canonical_handoff_time(const JVal *value, int64_t *ms) {
+    if (!value || value->kind != J_STR || rb_parse_iso_ms(value->str, ms) != 0) return 0;
+    char canonical[40];
+    rb_format_iso_ms(*ms, canonical, sizeof(canonical));
+    return value->str_len == strlen(canonical) && strcmp(value->str, canonical) == 0;
+}
+
 int rb_handoff_hint_internal(const char *store_path, const char *cwd, const char *scope,
                              char *out_hint, size_t cap) {
     out_hint[0] = '\0';
@@ -1359,9 +1366,9 @@ int rb_handoff_hint_internal(const char *store_path, const char *cwd, const char
     JVal *j = NULL;
     int expired = 0;
     if (rb_parse_strict_json(body, &j) == 0 && j && j->kind == J_OBJ) {
-        const char *exp = j_str(j, "expiresAt");
+        const JVal *exp = j_get(j, "expiresAt");
         int64_t exp_ms = 0;
-        if (exp && rb_parse_iso_ms(exp, &exp_ms) == 0 && exp_ms <= rb_now_epoch_ms()) expired = 1;
+        if (canonical_handoff_time(exp, &exp_ms) && exp_ms <= rb_now_epoch_ms()) expired = 1;
     }
     j_free(j);
     free(body);
@@ -1400,17 +1407,16 @@ static int validate_handoff_text(const char *text, const char **out_rule) {
 }
 
 static int valid_handoff_checkpoint(const JVal *body, const char *revision, int bot) {
-    const char *saved = j_str(body, "savedAt"), *state = j_str(body, "state"), *rule = NULL;
+    const JVal *expires = j_get(body, "expiresAt");
+    const char *state = j_str(body, "state"), *rule = NULL;
     int64_t ms;
     if (!rb_is_valid_uuid_v4(revision) || !j_str(body, "revision") ||
         strcmp(j_str(body, "revision"), revision) != 0 ||
         !state || (strcmp(state, "open") != 0 && strcmp(state, "claimed") != 0) ||
-        rb_parse_iso_ms(saved, &ms) != 0 ||
+        !canonical_handoff_time(j_get(body, "savedAt"), &ms) ||
+        (expires && !canonical_handoff_time(expires, &ms)) ||
         rb_find_guard_violation(j_str(body, "agent"), 128) ||
         validate_handoff_text(j_str(body, "text"), &rule) != RB_OK) return 0;
-    char canonical[40];
-    rb_format_iso_ms(ms, canonical, sizeof(canonical));
-    if (strcmp(saved, canonical) != 0) return 0;
 
     const JVal *snap = j_get(body, "snapshot");
     if (!snap) return 0;
@@ -1439,8 +1445,8 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
                              const char *agent_in, int64_t ttl_ms,
                              SBuf *out_json, char *err_buf, size_t err_cap) {
     rb_sb_init(out_json);
-    const char *agent = (agent_in && agent_in[0]) ? agent_in : getenv("RELEMBRA_AGENT");
-    if (!agent || !agent[0]) agent = "unknown";
+    const char *agent = agent_in ? agent_in : getenv("RELEMBRA_AGENT");
+    if (!agent) agent = "unknown";
 
     if (strcmp(action, "save") == 0 || strcmp(action, "take") == 0) {
         const char *ar = rb_find_guard_violation(agent, 128);
@@ -1509,12 +1515,13 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
     int finishing = strcmp(action, "done") == 0;
     if (has_existing) {
         /* Finishing needs only the location and revision, even for a damaged body. */
-        int parsed = rb_parse_strict_json(existing_body, &old_j) == 0;
-        if (!finishing && (!parsed || !valid_handoff_checkpoint(old_j, existing_rev, bot))) {
+        int valid = rb_parse_strict_json(existing_body, &old_j) == 0 &&
+                    valid_handoff_checkpoint(old_j, existing_rev, bot);
+        if (!finishing && !valid) {
             j_free(old_j); free(existing_body); sqlite3_close(db); rb_sb_free(&git_path);
             return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_INTEGRITY, "integrity", NULL, "invalid local checkpoint");
         }
-        const char *exp = j_str(old_j, "expiresAt");
+        const char *exp = valid ? j_str(old_j, "expiresAt") : NULL;
         int64_t exp_ms = 0;
         if (exp && rb_parse_iso_ms(exp, &exp_ms) == 0 && exp_ms <= now) old_expired = 1;
     }
@@ -1523,7 +1530,7 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
         int changed = 0;
         if (sqlite3_prepare_v2(db, "DELETE FROM active WHERE location = ? AND revision = ?", -1, &s, NULL) == SQLITE_OK) {
             sqlite3_bind_text(s, 1, key, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_text(s, 2, rev, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(s, 2, old_expired ? existing_rev : rev, -1, SQLITE_TRANSIENT);
             if (sqlite3_step(s) == SQLITE_DONE) changed = sqlite3_changes(db);
             sqlite3_finalize(s);
         }
@@ -1580,7 +1587,7 @@ int rb_handoff_exec_internal(const char *store_path, const char *cwd, const char
             if (has_existing && old_expired && strcmp(action, "take") == 0) {
                 if (sqlite3_prepare_v2(db, "DELETE FROM active WHERE location = ? AND revision = ?", -1, &s, NULL) == SQLITE_OK) {
                     sqlite3_bind_text(s, 1, key, -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_text(s, 2, rev, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(s, 2, existing_rev, -1, SQLITE_TRANSIENT);
                     sqlite3_step(s); sqlite3_finalize(s);
                 }
             }

@@ -277,6 +277,15 @@ priv fn parse_ttl_ms(raw: str, json_mode: bool) -> i64 needs { std.sys.Stdio, st
         return 0
     }
     let unit = t.byte(t.len() - 1)
+    let mult: i64 = if unit == 115 { 1000 }
+        else if unit == 109 { 60000 }
+        else if unit == 104 { 3600000 }
+        else if unit == 100 { 86400000 }
+        else { 0 }
+    if mult == 0 {
+        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        return 0
+    }
     let num_str = t[0..(t.len() - 1)]
     if num_str.len() == 0 || num_str.len() > 8 || num_str.byte(0) < 49 || num_str.byte(0) > 57 {
         emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
@@ -292,18 +301,9 @@ priv fn parse_ttl_ms(raw: str, json_mode: bool) -> i64 needs { std.sys.Stdio, st
         i = i + 1
     }
     let amt = std.num.parse_i64(num_str) catch { _ => 0 }
-    let mult: i64 = if unit == 115 { 1000 }
-        else if unit == 109 { 60000 }
-        else if unit == 104 { 3600000 }
-        else if unit == 100 { 86400000 }
-        else { 0 }
-    if mult == 0 {
-        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
-        return 0
-    }
     let ms = amt * mult
     if ms < 60000 || ms > 2592000000 {
-        emit_usage(json_mode, "bad-value", "--ttl takes a duration like 30m, 2h, 7d or 3600s (60s to 30d)")?
+        emit_usage(json_mode, "bad-value", "--ttl must be between 60s and 30d")?
         return 0
     }
     ms
@@ -977,8 +977,18 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         if cmd == "handoff" {
             let action = positionals[0]
             let pos_text: Option<str> = if positionals.len() >= 2 { .Some(positionals[1].clone()) } else { .None }
-            let rev = match flag_val(flags.clone(), "--rev") { .Some(v) => v, .None => "" }
-            let ag = match flag_val(flags.clone(), "--agent") { .Some(v) => v, .None => env_agent.clone() }
+            if (action != "save" && action != "resume" && action != "take" && action != "done")
+                || (action != "save" && (positionals.len() > 1 || has_flag(flags, "--ttl")))
+                || (action == "resume" && has_flag(flags, "--rev"))
+                || ((action == "resume" || action == "done") && has_flag(flags, "--agent")) {
+                emit_usage(json_mode, "bad-value", cmd_usage_line(cmd))?
+                return
+            }
+            let rev = match flag_val(flags, "--rev") { .Some(v) => v, .None => "" }
+            let ag = match flag_val(flags, "--agent") {
+                .Some(v) => v,
+                .None => match std.sys.Env.var("RELEMBRA_AGENT") { .Some(v) => v, .None => "unknown" },
+            }
             let ttl_ms: i64 = match flag_val(flags.clone(), "--ttl") {
                 .Some(v) => parse_ttl_ms(v, json_mode)?,
                 .None => 0,
@@ -986,21 +996,43 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             let text = ""
             if action == "save" {
                 text = read_text_or_stdin(pos_text, 8192, json_mode)?
-            } else if pos_text is .Some(_) {
-                emit_usage(json_mode, "extra-argument", "handoff ${action} takes no text argument")?
-                return
             }
-            if action != "save" && action != "resume" && action != "take" && action != "done" {
-                emit_usage(json_mode, "bad-value", "usage: ${cmd_usage_line(cmd)}")?
-                return
-            }
-            if (action == "take" || action == "done") && rev.is_empty() {
-                emit_usage(json_mode, "missing-flag", "handoff ${action} requires --rev <id>")?
+            if action == "save" && has_flag(flags, "--rev") && rev.is_empty() {
+                emit_error(json_mode, "op-conflict", "", "checkpoint changed; inspect with relembra handoff resume", 1)?
                 return
             }
             let r = store_sqlite3.handoff(sc.store_path, "", sc.session, action, text, rev, ag, ttl_ms, jm)?
             finish_cli_res(r, json_mode)?
             return
+        }
+        // The C write API uses empty strings for omitted flags. Reject explicit
+        // blanks before that distinction is lost, including an empty retry ID.
+        if cmd == "note" || cmd == "supersede" || cmd == "summarize" {
+            let i: u64 = 0
+            while i < flags.len() {
+                let name = flags[i].name
+                let value = flags[i].val
+                if name == "--of" && value.contains("\n") {
+                    emit_error(json_mode, "invalid-argument", "memory-id:multi-line", "invalid memory id", 2)?
+                    return
+                }
+                if value.is_empty() {
+                    if name == "--trust" {
+                        emit_usage(json_mode, "bad-value", "--trust takes owner, agent or untrusted")?
+                        return
+                    }
+                    if name == "--of" {
+                        emit_usage(json_mode, "bad-value", "--of takes <id>@<revision>, the revision a whole number from 1")?
+                        return
+                    }
+                    if name == "--op-id" || name == "--agent" || name == "--harness" || name == "--model" || name == "--source" {
+                        let field = if name == "--op-id" { "opId" } else { name[2..name.len()].clone() }
+                        emit_error(json_mode, "provenance", "${field}:blank", "provenance rejected", 1)?
+                        return
+                    }
+                }
+                i = i + 1
+            }
         }
         if cmd == "note" {
             let pos_text: Option<str> = if positionals.len() >= 1 { .Some(positionals[0].clone()) } else { .None }
@@ -1029,7 +1061,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         if cmd == "recall" {
             let lim: i64 = match flag_val(flags.clone(), "--limit") {
                 .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
-                .None => 20,
+                .None => 50,
             }
             let inc_ret: i64 = if has_flag(flags.clone(), "--retracted") { 1 } else { 0 }
             let r = store_sqlite3.cli_recall(sc.store_path, sc.session, sc.global, lim, inc_ret, jm)?
@@ -1093,7 +1125,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         if cmd == "pending" {
             let lim: i64 = match flag_val(flags.clone(), "--limit") {
                 .Some(v) => parse_pos_int(v, "--limit", 100000, json_mode)?,
-                .None => 100,
+                .None => 50,
             }
             let r = store_sqlite3.cli_pending(sc.store_path, sc.session, lim, jm)?
             finish_cli_res(r, json_mode)?
@@ -1102,7 +1134,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
         if cmd == "summarize" {
             let sources_nl = flag_vals_nl(flags.clone(), "--of")
             if sources_nl.is_empty() {
-                emit_usage(json_mode, "missing-flag", "summarize requires at least one --of <id>@<revision>")?
+                emit_usage(json_mode, "missing-value", "summarize needs --of <id>@<revision>")?
                 return
             }
             let pos_text: Option<str> = if positionals.len() >= 1 { .Some(positionals[0].clone()) } else { .None }
@@ -1121,7 +1153,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             let days_raw = match flag_val(flags.clone(), "--max-age-days") {
                 .Some(v) => v,
                 .None => {
-                    emit_usage(json_mode, "missing-flag", "sweep requires --max-age-days <n>")?
+                    emit_usage(json_mode, "missing-value", "sweep needs --max-age-days")?
                     return
                 },
             }
@@ -1162,7 +1194,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             match flag_val(flags.clone(), "--optmem") {
                 .Some(dir_path) => {
                     if positionals.len() > 0 {
-                        emit_usage(json_mode, "extra-argument", "import --optmem takes no file argument")?
+                        emit_usage(json_mode, "missing-argument", "import takes a file, or --optmem <dir>, not both")?
                         return
                     }
                     let r = store_sqlite3.import_optmem(sc.store_path, sc.session, dir_path, pid, env_agent, env_harness, env_model, host, jm)?
