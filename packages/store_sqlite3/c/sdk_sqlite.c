@@ -109,10 +109,15 @@ static int publish(sqlite3 *db, int64_t before, int stage_fd, const char *dest) 
     return rc;
 }
 
-static int stage_snapshot(sqlite3 *db, int fd, const char *file) {
-    int rc = fchmod(fd, 0600) ? RB_ERR_IO : RB_OK;
+static int stage_snapshot(sqlite3 *db, int stage_fd, const char *file) {
+    /* Some SQLite builds reject even an empty, pre-created output file.
+       Keep the copy in the private mkdtemp directory until it is owner-only. */
+    int rc = vacuum_into(db, file);
+    if (rc) return rc;
+    int fd = openat(stage_fd, "backup.db", O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return RB_ERR_IO;
+    if (fchmod(fd, 0600)) rc = RB_ERR_IO;
     if (close(fd)) return RB_ERR_IO;
-    if (!rc) rc = vacuum_into(db, file);
     if (!rc) rc = rb_check_single_owner_file(file, 1, NULL);
     return rc;
 }
@@ -138,15 +143,8 @@ static int snapshot(sqlite3 *db, int64_t before, const char *parent, const char 
         rmdir(stage);
         return RB_ERR_IO;
     }
-    /* VACUUM INTO accepts an empty file. Reserve it privately before writing. */
-    int fd = openat(stage_fd, "backup.db", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) {
-        close(stage_fd);
-        rmdir(stage);
-        return RB_ERR_IO;
-    }
     snprintf(file, sizeof(file), "%s/backup.db", stage);
-    int rc = stage_snapshot(db, fd, file);
+    int rc = stage_snapshot(db, stage_fd, file);
     if (!rc) rc = publish(db, before, stage_fd, dest);
     int cleanup = clean_stage(stage_fd, stage);
     return rc ? rc : cleanup;
