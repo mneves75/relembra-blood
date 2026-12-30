@@ -1,0 +1,9 @@
+{
+  "candidate": "0.5.0",
+  "baseline": "5e2a2a1",
+  "checks": {
+    "origin": "passed",
+    "nativeStore": "pending",
+    "release": "pending"
+  }
+}

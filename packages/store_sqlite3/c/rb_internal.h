@@ -30,7 +30,7 @@
 #include "db.h"
 #include "json_mini.h"
 
-#define RB_VERSION "0.4.0"
+#define RB_VERSION "0.5.0"
 #define RB_BLOOD_RUNTIME "blood 0.0.25"
 #define RB_MCP_PROTOCOL "2026-07-28"
 #define RB_LATEST_SCHEMA 6
@@ -173,6 +173,11 @@ int64_t rb_write_out(char *out, size_t cap, const char *src, size_t len);
 int64_t rb_write_cli_err(char *out, size_t cap, int rc, const char *code, const char *rule, const char *msg);
 int rb_rc_to_exit(int rc);
 const char *rb_rc_to_code(int rc);
+
+/* Local Store protocol for trusted hosts. */
+int rb_sdk_encode(SBuf *out, const JVal *v);
+int rb_sdk_read(RbDb *db, const char *op, const JVal *a, SBuf *out);
+int rb_sdk_write(RbDb *db, const char *op, const JVal *a, SBuf *out);
 
 /* Time / UTF-8 / Crypto / Validation (shim.c) */
 int64_t rb_now_epoch_ms(void);

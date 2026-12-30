@@ -39,6 +39,7 @@ void rb_pg_close(RbPg *pg);
 int rb_pg_begin(RbDb *db);
 int rb_pg_exec(RbDb *db, const char *sql);
 int rb_pg_erase_lock(RbDb *db);
+int rb_pg_begin_exposure(RbDb *db);
 int rb_pg_check(RbDb *db);
 
 /* Shared statements return SQLITE_OK/ROW/DONE/ERROR. Values are bound separately.

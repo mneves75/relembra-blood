@@ -149,18 +149,25 @@ static int scalar(RbDb *db, const char *sql, const char *arg, int64_t *value) {
     return db->error;
 }
 
-static int advisory(RbDb *db, const char *purpose) {
+static int advisory(RbDb *db, const char *purpose, int shared) {
     char name[128];
     snprintf(name, sizeof(name), "relembra %s %s", purpose, db->pg->schema);
     const char *param = name;
-    PGresult *r = rb_pg_query(db, "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", 1, &param);
+    const char *sql = shared ? "SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 0))"
+                             : "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))";
+    PGresult *r = rb_pg_query(db, sql, 1, &param);
     if (!r) return db->error;
     rb_pg_clear(db, r);
     return RB_OK;
 }
 
 int rb_pg_erase_lock(RbDb *db) {
-    return advisory(db, "exposures");
+    return advisory(db, "exposures", 0);
+}
+
+int rb_pg_begin_exposure(RbDb *db) {
+    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED")) return db->error;
+    return advisory(db, "exposures", 1);
 }
 
 static int lock_store(RbDb *db) {
@@ -255,7 +262,7 @@ static int migrate(RbDb *db, int init, int diagnostic) {
     if (v == PG_STORE_VERSION) return ddl(db, "SET search_path = pg_catalog, %s, pg_temp");
     if (v == 0 && !init) return RB_ERR_NO_STORE;
     if (diagnostic) return RB_ERR_INTEGRITY;
-    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || advisory(db, "migrate") ||
+    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || advisory(db, "migrate", 0) ||
         rb_pg_exec(db, "LOCK TABLE pg_catalog.pg_namespace IN ACCESS SHARE MODE")) return db->error;
     if ((rc = ddl(db, "CREATE SCHEMA IF NOT EXISTS %s"))) return rc;
     if ((rc = inspect_schema(db, &v, 1))) return rc;

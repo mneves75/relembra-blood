@@ -1,6 +1,6 @@
 Package {
     name: "relembra_cli"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "relembra_cli.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
     deps: [

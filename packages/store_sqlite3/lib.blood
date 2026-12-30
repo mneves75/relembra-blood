@@ -12,6 +12,7 @@ extern service RbSqlite {
         runs: i64,
         mut out: [u8]
     ) -> i64 = "rb_sqlite_bench_find";
+    fn store_stdio_loop() -> i64 = "rb_sqlite_store_stdio_loop";
     fn eval_stdio_loop() -> i64 = "rb_sqlite_eval_stdio_loop";
 
     fn resolve_scopes(cwd: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_resolve_scopes";
@@ -272,6 +273,7 @@ priv fn decode_buf(buf: [u8], rc: i64) -> StoreResult {
 
 pub fn now_epoch_ms() -> i64 needs { RbSqlite } { RbSqlite.now_ms() }
 pub fn exit_code(code: i64) needs { RbSqlite } { RbSqlite.exit_code(code) }
+pub fn store_stdio_loop() -> i64 needs { RbSqlite } { RbSqlite.store_stdio_loop() }
 pub fn eval_stdio_loop() -> i64 needs { RbSqlite } { RbSqlite.eval_stdio_loop() }
 
 pub fn init_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
