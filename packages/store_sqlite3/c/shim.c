@@ -196,6 +196,8 @@ const char *rb_rc_to_code(int rc) {
         case RB_ERR_PG_CONNECT: return "postgres-connect";
         case RB_ERR_PG_OWNER: return "schema-ownership";
         case RB_ERR_COMMIT_UNKNOWN: return "commit-unknown";
+        case RB_ERR_READ_ONLY: return "read-only";
+        case RB_ERR_SNAPSHOT: return "snapshot-unavailable";
         case RB_ERR_IO: return "store";
         default: return "internal";
     }

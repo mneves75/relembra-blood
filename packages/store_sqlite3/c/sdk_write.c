@@ -365,5 +365,5 @@ int rb_sdk_write(RbDb *db, const char *op, const JVal *a, SBuf *out) {
     if (!strcmp(op, "putFence")) return put_fence(db, a);
     if (!strcmp(op, "putCheckpoint")) return put_checkpoint(db, a);
     if (!strcmp(op, "recordExposure")) return record_exposure(db, a, out);
-    return RB_ERR_ARG;
+    return rb_sdk_read(db, op, a, out);
 }

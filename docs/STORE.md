@@ -41,8 +41,13 @@ The existing MCP and command entry points do not cross this pipe.
 
 A handle uses one process and a single outstanding pipe request. An individual
 request can be at most 64 MiB. The host stops a child that does not reply within
-60 seconds. Long-running application callbacks hold their database locks until
+60 seconds, except during backup so that SQLite can finish its private copy and
+remove temporary files. Long-running callbacks hold their database locks until
 they finish. Read-only SQLite access refuses writes and does not migrate a file.
+If the last writer has closed and SQLite removed its WAL sidecars, a live
+read-only snapshot can be unavailable. The adapter reports `snapshot-unavailable`
+without retrying a writable open. A newer peer schema forbids writes, exposure
+recording and backup on an already-open handle.
 
 ## Verification
 

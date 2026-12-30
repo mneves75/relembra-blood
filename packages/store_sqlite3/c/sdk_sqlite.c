@@ -5,7 +5,7 @@ typedef struct {
     int pending;
 } ScrubMark;
 
-static int current_schema(sqlite3 *db) {
+int rb_sdk_schema(sqlite3 *db) {
     int version;
     if (rb_schema_version_of(db, &version) != SQLITE_OK) return RB_ERR_SQLITE;
     if (version > RB_LATEST_SCHEMA) return RB_ERR_SCHEMA_NEW;
@@ -38,12 +38,12 @@ static int acknowledge_scrub(sqlite3 *db, int64_t before) {
 }
 
 static int scrub(sqlite3 *db, ScrubMark *mark) {
-    int rc = current_schema(db);
+    int rc = rb_sdk_schema(db);
     if (rc) return rc;
     rc = scrub_mark(db, mark);
     if (rc || !mark->pending) return rc;
     if (rb_run_wal_checkpoint_truncate(db) == RB_OK) {
-        rc = current_schema(db);
+        rc = rb_sdk_schema(db);
         if (rc) return rc;
         if (!acknowledge_scrub(db, mark->redacted)) {
             /* Only the acknowledgement itself need remain in the WAL. */
@@ -119,7 +119,7 @@ static int publish(sqlite3 *db, int64_t before, int stage_fd, const char *dest) 
     int rc = rb_begin_immediate_retry(db, 0);
     if (rc) return rc;
     ScrubMark after;
-    rc = current_schema(db);
+    rc = rb_sdk_schema(db);
     if (!rc) rc = scrub_mark(db, &after);
     if (!rc && (after.pending || after.redacted != before)) rc = RB_ERR_WAL_SCRUB;
     if (!rc && linkat(stage_fd, "backup.db", AT_FDCWD, dest, 0)) rc = errno == EEXIST ? RB_ERR_CONFLICT : RB_ERR_IO;
@@ -195,8 +195,14 @@ int rb_sdk_sqlite(RbDb *db, const char *op, const JVal *a, SBuf *out) {
         rb_sb_puts(out, mark.pending ? "true" : "false");
         return out->oom ? RB_ERR_IO : RB_OK;
     }
-    if (sqlite3_db_readonly(db->local, "main")) return RB_ERR_ARG;
-    if (!strcmp(op, "scrub")) return scrub(db->local, &mark);
+    if (sqlite3_db_readonly(db->local, "main")) return RB_ERR_READ_ONLY;
+    if (!strcmp(op, "scrub")) {
+        int rc = scrub(db->local, &mark);
+        if (rc != RB_ERR_SCHEMA_NEW) return rc;
+        /* This handle cannot maintain a newer schema. Leave its WAL alone. */
+        sqlite3_db_config(db->local, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, NULL);
+        return RB_OK;
+    }
     if (!strcmp(op, "backup")) return backup(db->local, j_get(a, "destPath"));
     return RB_ERR_ARG;
 }

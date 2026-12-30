@@ -98,6 +98,8 @@
 #define RB_ERR_PG_CONNECT -28
 #define RB_ERR_PG_OWNER -29
 #define RB_ERR_COMMIT_UNKNOWN -30
+#define RB_ERR_READ_ONLY -31
+#define RB_ERR_SNAPSHOT -32
 
 typedef struct {
     char *data;
@@ -179,6 +181,7 @@ int rb_sdk_encode(SBuf *out, const JVal *v);
 int rb_sdk_read(RbDb *db, const char *op, const JVal *a, SBuf *out);
 int rb_sdk_write(RbDb *db, const char *op, const JVal *a, SBuf *out);
 int rb_sdk_sqlite(RbDb *db, const char *op, const JVal *a, SBuf *out);
+int rb_sdk_schema(sqlite3 *db);
 
 /* Time / UTF-8 / Crypto / Validation (shim.c) */
 int64_t rb_now_epoch_ms(void);
