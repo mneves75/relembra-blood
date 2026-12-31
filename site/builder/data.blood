@@ -1,0 +1,206 @@
+/// The recorded files under `data/`, read once per build, and what each exhibit is given of them.
+namespace site
+
+@derive(Eq, Show, std.Json)
+pub struct Machine { pub cpu: str, pub cores: u32, pub memory_gb: u32, pub os: str }
+
+@derive(Eq, Show, std.Json)
+pub struct RunCounts { pub cold: u32, pub warm: u32 }
+
+@derive(Eq, Show, std.Json)
+pub struct Implementation { pub id: str, pub name: str, pub version: str, pub bytes: u64 }
+
+@derive(Eq, Show, std.Json)
+pub struct LoadAverage { pub before: Vec<f64>, pub after: Vec<f64> }
+
+@derive(Eq, Show, std.Json)
+pub struct Sampled { pub id: str, pub n: u32, pub median: f64, pub p95: f64 }
+
+@derive(Eq, Show, std.Json)
+pub struct Measured {
+    pub id: str
+    pub memories: u64
+    pub unit: str
+    pub load: LoadAverage
+    pub results: Vec<Sampled>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BenchFile {
+    pub date: str
+    pub machine: Machine
+    pub runs: RunCounts
+    pub implementations: Vec<Implementation>
+    pub rows: Vec<Measured>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ScoredHit { pub memory: u64, pub score: f64 }
+
+@derive(Eq, Show, std.Json)
+pub struct RecordedSearch { pub query: str, pub hits: Vec<ScoredHit> }
+
+@derive(Eq, Show, std.Json)
+pub struct SearchLang { pub memories: Vec<str>, pub searches: Vec<RecordedSearch> }
+
+@derive(Eq, Show, std.Json)
+pub struct SearchFile { pub pt: SearchLang, pub en: SearchLang }
+
+@derive(Eq, Show, std.Json)
+pub struct HandoffStep {
+    pub op: str
+    pub bot: str
+    pub rev: u32
+    pub text: str
+    pub ok: bool
+    pub state: str = ""
+    pub code: str = ""
+    pub newRev: u32 = 0
+    pub saved: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct HandoffFile { pub steps: Vec<HandoffStep> }
+
+@derive(Eq, Show, std.Json)
+pub struct ErasureStep { pub name: str, pub hits: u32, pub copies: u32, pub pages: u32, pub cells: str }
+
+@derive(Eq, Show, std.Json)
+pub struct ErasureFile { pub text: str, pub states: Vec<ErasureStep> }
+
+@derive(Eq, Show, std.Json)
+pub struct ReplyRevision { pub text: str }
+
+@derive(Eq, Show, std.Json)
+pub struct ReplyMemory { pub id: str, pub revision: ReplyRevision }
+
+@derive(Eq, Show, std.Json)
+pub struct ReplyHit { pub memory: ReplyMemory, pub score: f64 }
+
+/// A recorded reply. Each command fills its own fields.
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub created: Option<bool> = .None
+    pub store: str = ""
+    pub memory: Option<ReplyMemory> = .None
+    pub results: Option<Vec<ReplyHit>> = .None
+    pub memoryId: Option<str> = .None
+    pub redacted: Option<Vec<str>> = .None
+    pub integrity: str = ""
+    pub events: u32 = 0
+    pub schemaVersion: u32 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct EngineStep { pub command: str, pub same: bool, pub sqlite: Reply, pub postgres: Reply }
+
+@derive(Eq, Show, std.Json)
+pub struct EnginesFile { pub postgresVersion: str, pub steps: Vec<EngineStep> }
+
+pub struct Data {
+    pub engines: EnginesFile
+    pub bench: BenchFile
+    pub search: SearchFile
+    pub erasure: ErasureFile
+}
+
+pub fn read_json<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let bytes = std.sys.Fs.read(path)?
+    std.json.decode_bytes<T>(bytes)?
+}
+
+pub fn load_data() -> Data needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    Data {
+        bench: read_json<BenchFile>("data/bench.json")?,
+        search: read_json<SearchFile>("data/search.json")?,
+        erasure: read_json<ErasureFile>("data/erasure.json")?,
+        engines: read_json<EnginesFile>("data/engines.json")?,
+    }
+}
+
+// ── Benchmarks ──────────────────────────────────────────────────────────────
+
+struct Label { id: str, group: str, pt: str, en: str }
+
+/// The rows the page shows, in order. A row the file does not have is left out.
+fn bench_labels() -> Vec<Label> {
+    [
+        Label { id: "start", group: "cold", pt: "abrir e sair", en: "start and exit" },
+        Label { id: "wake-1000", group: "cold", pt: "wake, 1 mil memórias", en: "wake, 1,000 memories" },
+        Label { id: "wake-20000", group: "cold", pt: "wake, 20 mil", en: "wake, 20,000" },
+        Label { id: "find-1000", group: "cold", pt: "find, 1 mil", en: "find, 1,000" },
+        Label { id: "find-20000", group: "cold", pt: "find, 20 mil", en: "find, 20,000" },
+        Label { id: "note-1000", group: "cold", pt: "note, 1 mil", en: "note, 1,000" },
+        Label { id: "note-20000", group: "cold", pt: "note, 20 mil", en: "note, 20,000" },
+        Label { id: "mcp-start-20000", group: "cold", pt: "abrir o mcp, 20 mil", en: "open mcp, 20,000" },
+        Label { id: "mcp-find-1000", group: "warm", pt: "find, 1 mil memórias", en: "find, 1,000 memories" },
+        Label { id: "mcp-find-20000", group: "warm", pt: "find, 20 mil", en: "find, 20,000" },
+        Label { id: "mcp-note-1000", group: "warm", pt: "note, 1 mil", en: "note, 1,000" },
+        Label { id: "mcp-note-20000", group: "warm", pt: "note, 20 mil", en: "note, 20,000" },
+        Label { id: "rss-find-1000", group: "memory", pt: "um find, 1 mil memórias", en: "one find, 1,000 memories" },
+        Label { id: "rss-find-20000", group: "memory", pt: "um find, 20 mil", en: "one find, 20,000" },
+        Label { id: "rss-mcp-1000", group: "memory", pt: "mcp aberto, 1 mil", en: "open mcp, 1,000" },
+        Label { id: "rss-mcp-20000", group: "memory", pt: "mcp aberto, 20 mil", en: "open mcp, 20,000" },
+    ]
+}
+
+pub fn bench_props(f: BenchFile, en: bool) -> ra.BenchProps {
+    let rows: Vec<ra.BenchRow> = []
+    let labels = bench_labels()
+    for i in 0..labels.len() {
+        for k in 0..f.rows.len() {
+            if f.rows[k].id != labels[i].id { continue }
+            let cells: Vec<ra.BenchCell> = []
+            for c in 0..f.rows[k].results.len() {
+                cells.push(ra.BenchCell { median: f.rows[k].results[c].median.to_f32(), p95: f.rows[k].results[c].p95.to_f32() })
+            }
+            rows.push(ra.BenchRow {
+                group: labels[i].group.clone(), pt: labels[i].pt.clone(), en: labels[i].en.clone(),
+                unit: f.rows[k].unit.clone(), runs: f.rows[k].results[0].n, cells,
+            })
+        }
+    }
+    let sizes: Vec<ra.BenchCell> = []
+    let impls: Vec<ra.BenchImpl> = []
+    for i in 0..f.implementations.len() {
+        let mb = f.implementations[i].bytes.to_f32() / 1000000.0
+        sizes.push(ra.BenchCell { median: mb, p95: mb })
+        impls.push(ra.BenchImpl { name: f.implementations[i].name.clone(), version: f.implementations[i].version.clone() })
+    }
+    rows.push(ra.BenchRow { group: "size", pt: "executável, macOS arm64", en: "executable, macOS arm64", unit: "MB", runs: 1u32, cells: sizes })
+    ra.BenchProps { en, impls, rows }
+}
+
+/// The lowest and highest one-minute load averages while the numbers were taken.
+pub fn load_range(f: BenchFile) -> (u32, u32) {
+    let low: f64 = 1000000.0f64
+    let high: f64 = 0.0f64
+    for i in 0..f.rows.len() {
+        for x in [f.rows[i].load.before[0], f.rows[i].load.after[0]] {
+            if x < low { low = x }
+            if x > high { high = x }
+        }
+    }
+    (std.f64.round(low).to_u32(), std.f64.round(high).to_u32())
+}
+
+// ── Search ──────────────────────────────────────────────────────────────────
+
+pub fn search_props(f: SearchFile, en: bool) -> ra.SearchProps {
+    if en {
+        ra.SearchProps { en, memories: f.en.memories.clone(), samples: ["production settings", "caches", "CAFE", "approval for friday", "xyz"] }
+    } else {
+        ra.SearchProps { en, memories: f.pt.memories.clone(), samples: ["configuracao de produção", "deploys", "migração", "CAFE", "xyz"] }
+    }
+}
+
+// ── Erasure ─────────────────────────────────────────────────────────────────
+
+pub fn erase_props(f: ErasureFile, en: bool) -> ra.EraseProps {
+    let steps: Vec<ra.EraseStep> = []
+    for i in 0..f.states.len() {
+        let one = f.states[i]
+        steps.push(ra.EraseStep { name: one.name.clone(), hits: one.hits, copies: one.copies, cells: one.cells.clone() })
+    }
+    ra.EraseProps { en, text: f.text.clone(), pages: f.states[0].pages, steps }
+}

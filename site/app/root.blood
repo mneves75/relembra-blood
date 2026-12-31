@@ -1,0 +1,17 @@
+/// The module's one export: every exhibit registered under the name its mount uses.
+namespace ra
+
+fn mounts(mut m: web.Mounts) {
+    m.mount_prod(hero_app())
+    m.mount_prod(bench_app())
+    m.mount_prod(search_app())
+    m.mount_prod(handoff_app())
+    m.mount_prod(guard_app())
+    m.mount_prod(erase_app())
+    m.mount_prod(models_app())
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_all_prod(mounts, op, h, arg, input, mut out)
+}

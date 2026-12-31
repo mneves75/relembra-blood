@@ -1,0 +1,167 @@
+/// The measurements, one group at a time. Every implementation in the recorded file gets a bar and
+/// a column, in the file's order; the first one is the one the ratio speaks about.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct BenchImpl {
+    pub name: str
+    pub version: str
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct BenchCell {
+    pub median: f32
+    pub p95: f32
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct BenchRow {
+    pub group: str
+    pub pt: str
+    pub en: str
+    pub unit: str
+    pub runs: u32
+    pub cells: Vec<BenchCell>
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct BenchProps {
+    pub en: bool
+    pub impls: Vec<BenchImpl>
+    pub rows: Vec<BenchRow>
+}
+
+@derive(Eq, Show, Default)
+pub struct BenchState {
+    pub en: bool
+    pub impls: Vec<BenchImpl>
+    pub rows: Vec<BenchRow>
+    pub group: str
+}
+
+@derive(Eq, Show)
+pub enum BenchMsg { Show(str) }
+
+pub fn bench_init(move p: BenchProps) -> BenchState {
+    let group = if p.rows.len() > 0u64 { p.rows[0].group.clone() } else { "" }
+    BenchState { en: p.en, impls: p.impls, rows: p.rows, group }
+}
+
+pub fn bench_on(mut s: BenchState, move msg: BenchMsg, mut _cmds: web.Cmds<BenchMsg>) {
+    match msg { .Show(group) => { s.group = group } }
+}
+
+/// A number with the reader's decimal mark and three significant digits at most.
+pub fn figure(x: f32, en: bool) -> str {
+    let places: u64 = if x >= 100.0 { 0u64 } else if x >= 10.0 { 1u64 } else { 2u64 }
+    let s = std.text.fmt_f32_fixed(x, places)
+    if en { s } else { s.replace_ascii_byte('.', ',') }
+}
+
+/// How the first implementation compares with another: "4,1× mais rápido", or the reverse.
+pub fn verdict(ours: f32, theirs: f32, unit: str, en: bool) -> (str, bool) {
+    let better = ours < theirs
+    let ratio = if better { theirs / ours } else { ours / theirs }
+    if ratio < 1.05 { return (tr(en, "empate", "a tie").to_owned(), false) }
+    let n = std.text.fmt_f32_fixed(ratio, if ratio >= 10.0 { 0u64 } else { 1u64 })
+    let shown = if en { n } else { n.replace_ascii_byte('.', ',') }
+    let word = if unit == "ms" {
+        if better { tr(en, "mais rápido", "faster") } else { tr(en, "mais lento", "slower") }
+    } else {
+        if better { tr(en, "menor", "smaller") } else { tr(en, "maior", "larger") }
+    }
+    ("$shown× $word", better)
+}
+
+fn group_name(id: str, en: bool) -> view str {
+    if id == "cold" { return tr(en, "a frio", "cold") }
+    if id == "warm" { return tr(en, "mcp aberto", "open mcp") }
+    if id == "memory" { return tr(en, "memória", "memory") }
+    tr(en, "tamanho", "size")
+}
+
+/// The groups that have rows, in the order they first appear.
+fn groups(rows: [BenchRow]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        let seen = false
+        for k in 0..out.len() { if out[k] == rows[i].group { seen = true } }
+        if !seen { out.push(rows[i].group.clone()) }
+    }
+    out
+}
+
+pub fn bench_draw(s: BenchState, mut v: web.View<BenchMsg>) {
+    let en = s.en
+    v.cls("div", "tabs tabs-flush") { v =>
+        v.attr("role", "group")
+        v.attr("aria-label", tr(en, "o que foi medido", "what was measured"))
+        let ids = groups(s.rows)
+        for i in 0..ids.len() {
+            v.el("button", key: ids[i], class: "tab") { v =>
+                v.attr("type", "button")
+                v.aria(.Pressed(s.group == ids[i]))
+                v.text(group_name(ids[i], en))
+                v.on_click(BenchMsg.Show(ids[i].clone()))
+            }
+        }
+    }
+    // A new key per group, so the bars grow again when the reader switches.
+    let table_key = "t-${s.group}"
+    v.el("table", key: table_key, class: "bench") { v =>
+        v.cls_text("caption", "sr", tr(en, "mediana e percentil 95 por implementação", "median and 95th percentile per implementation"))
+        v.tag("thead") { v =>
+            v.tag("tr") { v =>
+                v.cls_text("th", "bench-name", tr(en, "operação", "operation"))
+                v.cls("th", "bench-bar") { v => v.attr("aria-hidden", "true"); v.text("") }
+                v.cls("th", "bench-ratio") { v => v.cls_text("span", "sr", tr(en, "comparação", "comparison")) }
+                for k in 0..s.impls.len() {
+                    v.cls("th", if k == 0u64 { "bench-n red" } else { "bench-n" }) { v =>
+                        v.attr("scope", "col")
+                        v.text(s.impls[k].name)
+                        v.cls_text("span", "bench-version", s.impls[k].version)
+                    }
+                }
+            }
+        }
+        v.tag("tbody") { v =>
+            let line: u64 = 0u64
+            for i in 0..s.rows.len() {
+                let row = s.rows[i]
+                if row.group != s.group || row.cells.is_empty() { continue }
+                let top: f32 = 0.0
+                for k in 0..row.cells.len() { top = std.f32.max(top, row.cells[k].median) }
+                let row_key = "r$i"
+                v.el("tr", key: row_key) { v =>
+                    v.attr("style", "--line:$line")
+                    v.cls("th", "bench-name") { v => v.attr("scope", "row"); v.text(if en { row.en } else { row.pt }) }
+                    v.cls("td", "bench-bar") { v =>
+                        v.attr("aria-hidden", "true")
+                        for k in 0..row.cells.len() {
+                            v.cls("span", if k == 0u64 { "meter" } else { "meter meter-other" }) { v =>
+                                v.attr("style", "--part:${std.text.fmt_f32_fixed(row.cells[k].median / top, 3u64)}")
+                                v.cls("span", "meter-fill") { _v => () }
+                            }
+                        }
+                    }
+                    let (text, better) = if row.cells.len() > 1u64 { verdict(row.cells[0].median, row.cells[1].median, row.unit, en) } else { ("", false) }
+                    v.cls_text("td", if better { "bench-ratio red" } else { "bench-ratio" }, text)
+                    for k in 0..row.cells.len() {
+                        v.cls("td", "bench-n") { v =>
+                            v.attr("data-name", s.impls[k].name)
+                            v.text("${figure(row.cells[k].median, en)} ${row.unit}")
+                            if row.runs > 1u32 {
+                                v.cls_text("span", "bench-p95", "p95 ${figure(row.cells[k].p95, en)}")
+                            }
+                        }
+                    }
+                }
+                line += 1u64
+            }
+        }
+    }
+}
+
+pub fn bench_app() -> web.App<BenchState, BenchMsg, BenchProps> {
+    web.App.from("bench", bench_init, bench_draw, bench_on)
+}

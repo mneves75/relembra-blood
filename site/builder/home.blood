@@ -1,0 +1,200 @@
+/// The page, top to bottom.
+namespace site
+
+fn top_bar(a: Assets, en: bool, mut v: web.View<()>) {
+    v.cls("header", "top") { v =>
+        v.nav(label: pick(en, "atalhos", "shortcuts")) { v =>
+            v.link("${a.base}/${pick(en, "en/", "")}", class: "quiet", lang: pick(en, "en", "pt-BR")) { v => v.text(pick(en, "english", "português")) }
+            v.link(REPO, class: "quiet") { v => v.text("github") }
+        }
+    }
+}
+
+fn os_panel(id: str, name: str, on: bool, en: bool, text: str, note: str, mut v: web.View<()>) {
+    v.div(class: "panel", role: "tabpanel", hidden: !on) { v =>
+        v.attr("data-bw-panel-group", "get")
+        v.attr("data-bw-panel-id", id)
+        v.attr("data-name", name)
+        command(text, en, mut v)
+        v.cls_text("p", "note", note)
+    }
+}
+
+fn opening(a: Assets, en: bool, mut v: web.View<()>) {
+    v.cls("section", "opening") { v =>
+        v.cls("h1", "wordmark") { v =>
+            mark(mut v)
+            v.cls_text("span", "wordmark-text", "RELEMBRA")
+        }
+        v.cls("p", "lead") { v =>
+            marked(pick(en,
+                "memória [PERMANENTE] para agentes de código. o que um aprende, o próximo já sabe. um binário [NATIVO] de 680 KB, com [CLI] e [SERVIDOR MCP], que guarda em [SQLITE] ou [POSTGRESQL].",
+                "[PERMANENT] memory for coding agents. what one learns, the next already knows. a [NATIVE] 680 KB binary with a [CLI] and an [MCP SERVER], storing in [SQLITE] or [POSTGRESQL]."), mut v)
+        }
+        v.cls("p", "lead quiet-text") { v =>
+            marked(pick(en,
+                "{feito em blood, que ainda é pré-alfa.} guarde backup do que não pode perder.",
+                "{written in blood, which is still pre-alpha.} keep a backup of what you cannot lose."), mut v)
+        }
+        v.cls("div", "tabs") { v =>
+            v.attr("role", "tablist")
+            v.attr("aria-label", pick(en, "como instalar", "how to install"))
+            tab("get", "agent", pick(en, "AGENTE", "AGENT"), true, mut v)
+            tab("get", "mac", "MACOS", false, mut v)
+            tab("get", "linux", "LINUX", false, mut v)
+        }
+        os_panel("agent", pick(en, "agente", "agent"), true, en,
+            pick(en,
+                "Instale o Relembra v$VERSION: baixe o binário deste sistema em $REPO/releases/tag/v$VERSION e confira com o SHA256SUMS. Ponha em ~/.local/bin/relembra e rode relembra init e relembra mcp-config neste repositório.",
+                "Install Relembra v$VERSION: download this system's binary from $REPO/releases/tag/v$VERSION and check it against SHA256SUMS. Put it at ~/.local/bin/relembra and run relembra init and relembra mcp-config in this repository."),
+            pick(en, "cole no seu agente. os mesmos passos, para você fazer à mão, estão no fim da página.", "paste it into your agent. the same steps, to do by hand, are at the end of the page."), mut v)
+        os_panel("mac", "macOS", false, en,
+            "curl -fLO $REPO/releases/download/v$VERSION/relembra-darwin-arm64",
+            pick(en, "macOS em Apple Silicon. confira o SHA-256 antes de executar: os passos estão no fim da página.", "macOS on Apple Silicon. check the SHA-256 before you run it: the steps are at the end of the page."), mut v)
+        os_panel("linux", "Linux", false, en,
+            "curl -fLO $REPO/releases/download/v$VERSION/relembra-linux-x64",
+            pick(en, "Linux x86-64 com glibc 2.38 ou mais nova e o SQLite do sistema.", "Linux x86-64 with glibc 2.38 or newer and the system SQLite."), mut v)
+        v.cls("div", "hero-art") { v =>
+            v.mount(ra.hero_app().with(.{ en, word: pick(en, "os testes usam TZ=UTC", "tests need TZ=UTC") }), src: a.wasm, build_id: VERSION, boot: .Eager, class: "island")
+        }
+    }
+}
+
+fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
+    let f = d.bench
+    band(.{
+        id: pick(en, "velocidade", "speed"),
+        title: pick(en, "abre num instante", "opens at once"),
+        text: pick(en,
+            "todo começo de sessão chama o binário a frio, e a frio ele ganha da referência em TypeScript em quase tudo. com o servidor MCP já aberto, a referência responde antes. os dois lados leram cópias do mesmo banco.",
+            "every session starts by calling the binary cold, and cold it beats the TypeScript reference almost everywhere. once the MCP server is open, the reference answers sooner. both sides read copies of one store."),
+        link: pick(en, "amostras brutas", "raw samples"),
+        href: source("site/data/bench.json"),
+    }, mut v) { v =>
+        v.mount(ra.bench_app().with(bench_props(f, en)), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        let cpu = f.machine.cpu
+        let cores = f.machine.cores
+        let os = f.machine.os
+        let cold = f.runs.cold
+        let warm = f.runs.warm
+        let date = f.date
+        let (low, high) = load_range(f)
+        v.cls("p", "caption") { v =>
+            v.text(if en {
+                "median, lower is better. $cold cold runs and $warm warm calls each, interleaved. $cpu, $cores cores, load $low to $high, $os, $date. the reference is compiled with Bun. synthetic data. "
+            } else {
+                "mediana, menor é melhor. $cold execuções a frio e $warm chamadas a quente cada, intercaladas. $cpu, $cores núcleos, carga de $low a $high, $os, $date. a referência é compilada com Bun. dados sintéticos. "
+            })
+            v.link(source("site/tools/bench.mjs"), class: "inline") { v => v.text(pick(en, "o script", "the script")) }
+            v.text(".")
+        }
+    }
+}
+
+fn search(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "busca", "search"),
+        title: pick(en, "acha sem acento", "finds it anyway"),
+        text: pick(en,
+            "agente escreve sem acento e no plural errado. a busca dobra as duas pontas, pesa cada palavra com BM25 e devolve a melhor linha primeiro.",
+            "agents drop accents and miss plurals. search folds both sides, weighs each word with BM25 and returns the best line first."),
+        link: pick(en, "o tokenizador", "the tokenizer"),
+        href: source("packages/core/lib.blood"),
+    }, mut v) { v =>
+        v.mount(ra.search_app().with(search_props(d.search, en)), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        v.cls_text("p", "caption", pick(en,
+            "o mesmo tokenizador do binário, rodando no seu aparelho. as notas batem com as gravadas da v$VERSION.",
+            "the same tokenizer and stemmer the binary ships, running on your device. scores match those recorded from v$VERSION."))
+    }
+}
+
+fn guard(a: Assets, en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "regras", "rules"),
+        title: pick(en, "um fato, uma linha", "one fact, one line"),
+        text: pick(en,
+            "cabe em 280 bytes ou não entra. credenciais em formatos conhecidos e caracteres escondidos param na porta, antes de chegar ao banco.",
+            "it fits in 280 bytes or it stays out. credentials in known formats and hidden characters stop at the door, before the database."),
+        link: pick(en, "as regras", "the rules"),
+        href: source("packages/core/lib.blood"),
+    }, mut v) { v =>
+        v.mount(ra.guard_app().with(.{ en }), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        v.cls_text("p", "caption", pick(en,
+            "a função de verificação do próprio produto, rodando no seu aparelho. ela não reconhece toda senha: continue guardando segredos no cofre. nada do que você digita sai daqui.",
+            "the product's own check, running on your device. it cannot recognise every password, so keep secrets in a vault. nothing you type leaves it."))
+    }
+}
+
+fn handoff(a: Assets, en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "troca", "handoff"),
+        title: pick(en, "passa o bastão", "hands over"),
+        text: pick(en,
+            "um agente salva onde parou e outro assume. cada mudança gera uma revisão nova, e quem chega com a velha recebe op-conflict.",
+            "one agent saves where it stopped and another takes over. every change makes a new revision, and whoever arrives with an old one gets op-conflict."),
+        link: pick(en, "troca entre bots", "handoff between bots"),
+        href: "$REPO#local-handoff-for-bots-without-a-checkout",
+    }, mut v) { v =>
+        v.mount(ra.handoff_app().with(.{ en }), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        v.cls_text("p", "caption", pick(en,
+            "cada peça de anéis é uma revisão. as regras foram conferidas contra 160 passos gravados da v$VERSION.",
+            "each tile of rings is a revision. the rules were checked against 160 steps recorded from v$VERSION."))
+    }
+}
+
+fn erasure(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "apagar", "erase"),
+        title: pick(en, "apaga de verdade", "erases for real"),
+        text: pick(en,
+            "retract esconde dos agentes e guarda para o dono. redact tira o texto do arquivo, do índice, do WAL e dos resumos.",
+            "retract hides it from agents and keeps it for its owner. redact takes the text out of the file, the index, the WAL and the summaries."),
+        link: pick(en, "como foi gravado", "how it was recorded"),
+        href: source("site/tools/record.py"),
+    }, mut v) { v =>
+        v.mount(ra.erase_app().with(erase_props(d.erasure, en)), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        v.cls_text("p", "caption", pick(en,
+            "um banco SQLite real gravado com a v$VERSION, página por página. cada ponto são quatro bytes. em carmim, o texto e as palavras dele no índice.",
+            "a real SQLite store recorded with v$VERSION, page by page. each dot is four bytes. in crimson, the text and its words in the index."))
+    }
+}
+
+fn models(a: Assets, en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "provas", "proofs"),
+        title: pick(en, "regras provadas", "proven rules"),
+        text: pick(en,
+            "quatro modelos descrevem as regras mais delicadas. o verificador percorre todos os estados. ponha um defeito e ele mostra o caminho até a falha.",
+            "four models describe the most delicate rules. the checker walks every state. plant a defect and it shows the way to the failure."),
+        link: pick(en, "os modelos", "the models"),
+        href: source("packages/verify_models/lib.blood"),
+    }, mut v) { v =>
+        v.mount(ra.models_app().with(.{ en }), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
+        v.cls_text("p", "caption", pick(en,
+            "os modelos provam o desenho das regras, não o código do banco. o código é coberto por testes.",
+            "the models prove the design of the rules, not the storage code. tests cover the code."))
+    }
+}
+
+pub fn home(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
+    v.html(web.Html.trusted(INK))
+    v.cls("div", "sheet") { v =>
+        top_bar(a, en, mut v)
+        v.el("main", class: "page") { v =>
+            opening(a, en, mut v)
+            fast(a, d, en, mut v)
+            search(a, d, en, mut v)
+            guard(a, en, mut v)
+            handoff(a, en, mut v)
+            erasure(a, d, en, mut v)
+            engines(d, en, mut v)
+            models(a, en, mut v)
+            limits(en, mut v)
+            install(en, mut v)
+        }
+        footer(a, en, mut v)
+    }
+}
+
+/// Displacement filters that roughen the stamps' edges. The recipe is blood-lang.org's (MIT).
+priv const INK: str = "<svg width=\"0\" height=\"0\" class=\"ink\" aria-hidden=\"true\"><filter id=\"ink-w\" x=\"-6%\" y=\"-6%\" width=\"112%\" height=\"112%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.03 0.04\" numOctaves=\"2\" seed=\"5\" result=\"n\"></feTurbulence><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"2.2\" xChannelSelector=\"R\" yChannelSelector=\"G\"></feDisplacementMap></filter><filter id=\"ink-0\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"7\" result=\"n\"></feTurbulence><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"></feDisplacementMap></filter><filter id=\"ink-1\" x=\"-12%\" y=\"-25%\" width=\"124%\" height=\"150%\"><feTurbulence type=\"fractalNoise\" baseFrequency=\"0.055 0.085\" numOctaves=\"2\" seed=\"23\" result=\"n\"></feTurbulence><feDisplacementMap in=\"SourceGraphic\" in2=\"n\" scale=\"3.4\" xChannelSelector=\"R\" yChannelSelector=\"G\"></feDisplacementMap></filter></svg>"

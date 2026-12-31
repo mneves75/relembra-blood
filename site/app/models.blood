@@ -1,0 +1,305 @@
+/// The product's four formal models, explored on the reader's device. Every reachable state is a
+/// ring and every step a wire; with the defect switched on, the shortest way to it lights up.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct ModelsProps { pub en: bool }
+
+@derive(Eq, Show, Default)
+pub struct Node {
+    pub depth: u64
+    /// Place among the states of the same depth.
+    pub row: u64
+    pub broken: bool
+    /// The step that first reached it.
+    pub via: u64
+}
+
+@derive(Eq, Show, Default)
+pub struct Edge { pub from: u64, pub to: u64, pub name: str }
+
+/// Everything a model can reach, breadth first, up to the first broken rule.
+@derive(Eq, Show, Default)
+pub struct Graph {
+    pub nodes: Vec<Node>
+    pub edges: Vec<Edge>
+    /// The edges of the shortest way to a broken state, first step first. Empty when none exists.
+    pub trace: Vec<u64>
+    pub depth: u64
+    pub widest: u64
+    /// What the checker itself decided about the same model.
+    pub proved: bool
+    pub states: u64
+}
+
+@derive(Eq, Show, Default)
+pub struct ModelsState {
+    pub en: bool
+    pub model: u64
+    pub bug: bool
+    pub graph: Graph
+    pub stage: Stage
+    pub sheet: RingSheet
+    pub pitch: u64
+}
+
+@derive(Eq, Show)
+pub enum ModelsMsg {
+    Pick(u64)
+    Bug
+    Size(web.ResizeEvent)
+    Still(bool)
+    Frame(f32)
+}
+
+priv const LAYER: f32 = 0.11
+priv const TURN: f32 = 0.3
+/// Seconds each step of the counterexample takes to light.
+priv const TRACE_STEP: f32 = 0.24
+
+/// Walks `m` breadth first and asks the checker for its verdict on the same model.
+fn walk<M: verify.Model<S, A> + std.Clone, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(m: M, name: (A) -> str) -> Graph {
+    let g = Default.default<Graph>()
+    let seen: Vec<S> = []
+    m.init(mut seen)
+    for _i in 0..seen.len() { g.nodes.push(Node { depth: 0u64, row: 0u64, broken: false, via: 0u64 }) }
+    let at: u64 = 0u64
+    let end: Option<u64> = .None
+    while at < seen.len() {
+        let broken: Vec<verify.FailureId> = []
+        m.check(seen[at], mut broken)
+        if !broken.is_empty() {
+            g.nodes[at].broken = true
+            if end is .None { end = .Some(at) }
+            at += 1u64
+            continue
+        }
+        let actions: Vec<A> = []
+        m.actions(seen[at], mut actions)
+        for k in 0..actions.len() {
+            let .Some(next) = m.step(seen[at], actions[k]) else { continue }
+            let to = seen.len()
+            for i in 0..seen.len() { if seen[i] == next { to = i; break } }
+            if to == at { continue }
+            if to == seen.len() {
+                g.nodes.push(Node { depth: g.nodes[at].depth + 1u64, row: 0u64, broken: false, via: g.edges.len() })
+                seen.push(next)
+            }
+            g.edges.push(Edge { from: at, to, name: name(actions[k]) })
+        }
+        at += 1u64
+    }
+    for i in 0..g.nodes.len() {
+        let row: u64 = 0u64
+        for k in 0..i { if g.nodes[k].depth == g.nodes[i].depth { row += 1u64 } }
+        g.nodes[i].row = row
+        g.depth = most(g.depth, g.nodes[i].depth)
+        g.widest = most(g.widest, row + 1u64)
+    }
+    if end is .Some(e) {
+        let back: Vec<u64> = []
+        let n = e
+        while g.nodes[n].depth > 0u64 { back.push(g.nodes[n].via); n = g.edges[g.nodes[n].via].from }
+        for i in 0..back.len() { g.trace.push(back[back.len() - 1u64 - i]) }
+    }
+    let told = verify.spec(m.clone()).try_explore(verify.ExploreOptions { name: "page", max_states: .Some(500), max_depth: .Some(16), deadlock: false })
+    g.proved = told.verdict is .Proved { .. }
+    g.states = told.space.states_len()
+    g
+}
+
+/// Model `i` with or without the defect its tests plant.
+pub fn graph_of(i: u64, bug: bool) -> Graph {
+    match i {
+        0u64 => walk(verify_models.LifecycleModel { allow_revive_bug: bug }) { (a: verify_models.LifecycleAction) -> str =>
+            match a { .Retract => "retract", .Supersede => "supersede", .Redact => "redact", .ServeAgent => "serve", .ReviveBug => "revive" }
+        },
+        1u64 => walk(verify_models.ErasureModel { early_scrub_bug: bug }) { (a: verify_models.ErasureAction) -> str =>
+            match a { .Redact => "redact", .CheckpointTruncate => "checkpoint", .AdvanceScrubbed => "mark clean" }
+        },
+        2u64 => walk(verify_models.FenceModel { ignore_fence_bug: bug }) { (a: verify_models.FenceAction) -> str =>
+            match a { .Advance => "advance epoch", .WriteCurrent => "write", .WriteStale => "stale write" }
+        },
+        _ => walk(verify_models.OpModel { dup_on_retry_bug: bug }) { (a: verify_models.OpAction) -> str =>
+            match a { .CommitNew => "commit", .RetrySameFp => "retry", .RetryDiffFp => "retry, other text" }
+        },
+    }
+}
+
+pub fn models_init(move p: ModelsProps) -> ModelsState {
+    ModelsState { en: p.en, graph: graph_of(0u64, false), ..Default.default<ModelsState>() }
+}
+
+fn models_end(g: Graph) -> f32 { g.depth.to_f32() * LAYER + TURN + g.trace.len().to_f32() * TRACE_STEP + 0.1 }
+
+pub fn models_on(mut s: ModelsState, move msg: ModelsMsg, mut cmds: web.Cmds<ModelsMsg>) {
+    match msg {
+        .Pick(i) => { s.model = i; models_change(mut s, mut cmds) },
+        .Bug => { s.bug = !s.bug; models_change(mut s, mut cmds) },
+        .Size(e) => {
+            cmds.skip_draw()
+            if !s.stage.size(e) { return }
+            let pitch: u64 = if s.stage.w < 560.0 { 13u64 } else { 18u64 }
+            if pitch != s.pitch { s.pitch = pitch; s.sheet = RingSheet.trace(pitch) }
+            if !s.stage.running { s.stage.clock = 1000.0 }
+            models_paint(s, mut cmds)
+        },
+        .Still(on) => {
+            cmds.skip_draw()
+            s.stage.still = on
+            if on { s.stage.running = false; s.stage.clock = 1000.0; models_paint(s, mut cmds) }
+        },
+        .Frame(dt) => {
+            cmds.skip_draw()
+            s.stage.step(dt, models_end(s.graph), mut cmds)
+            models_paint(s, mut cmds)
+        },
+    }
+}
+
+fn models_change(mut s: ModelsState, mut cmds: web.Cmds<ModelsMsg>) {
+    s.graph = graph_of(s.model, s.bug)
+    s.stage.start(mut cmds)
+    models_paint(s, mut cmds)
+}
+
+/// A wire between two rings, from `a` to `b` of its length.
+fn line(mut r: Raster, x0: f32, y0: f32, x1: f32, y1: f32, a: f32, b: f32, lum: u8, red: u8) {
+    let len = std.f32.max(std.f32.abs(x1 - x0), std.f32.abs(y1 - y0))
+    let n = std.f32.max(1.0, len).to_u64()
+    for k in 0..n + 1u64 {
+        let t = k.to_f32() / n.to_f32()
+        if t < a || t > b { continue }
+        r.put((x0 + (x1 - x0) * t).to_i64(), (y0 + (y1 - y0) * t).to_i64(), lum, red)
+        if red > 0u8 { r.put((x0 + (x1 - x0) * t).to_i64(), (y0 + (y1 - y0) * t).to_i64() + 1, lum, red) }
+    }
+}
+
+pub fn models_picture(s: ModelsState, h: u64) -> Raster {
+    let w = (s.stage.w / CELL).to_u64()
+    let r = Raster.new(w, h)
+    let g = s.graph
+    let p = s.pitch.to_f32()
+    let c = s.stage.clock
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    let span = w.to_f32() - p - 2.0
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let count: u64 = 0u64
+        for k in 0..g.nodes.len() { if g.nodes[k].depth == n.depth { count += 1u64 } }
+        xs.push(p / 2.0 + 1.0 + span * n.depth.to_f32() / most(g.depth, 1u64).to_f32())
+        ys.push(h.to_f32() * (n.row.to_f32() + 0.5) / count.to_f32())
+    }
+    for i in 0..g.edges.len() {
+        let e = g.edges[i]
+        let t = ease_out(c, g.nodes[e.from].depth.to_f32() * LAYER, TURN)
+        if t > 0.0 { line(mut r, xs[e.from], ys[e.from], xs[e.to], ys[e.to], 0.0, t, 88u8, 0u8) }
+    }
+    let lit = g.depth.to_f32() * LAYER + TURN * 0.5
+    for i in 0..g.trace.len() {
+        let e = g.edges[g.trace[i]]
+        let t = std.f32.clamp((c - lit - i.to_f32() * TRACE_STEP) / TRACE_STEP, 0.0, 1.0)
+        if t > 0.0 { line(mut r, xs[e.from], ys[e.from], xs[e.to], ys[e.to], 0.0, t, 0u8, 235u8) }
+    }
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let on = ease_out(c, n.depth.to_f32() * LAYER, TURN)
+        let hot: f32 = 0.0
+        for k in 0..g.trace.len() {
+            if g.edges[g.trace[k]].to == i && c > lit + (k + 1u64).to_f32() * TRACE_STEP { hot = 1.0 }
+        }
+        if g.trace.len() > 0u64 && i == g.edges[g.trace[0]].from && c > lit { hot = 1.0 }
+        let frame = (on * (RING_FRAMES - 1u64).to_f32() + 0.5).to_u64()
+        r.ring(s.sheet, frame, (xs[i] - p / 2.0).to_i64(), (ys[i] - p / 2.0).to_i64(), 0.13 + 0.8 * on, hot, .Both)
+    }
+    r
+}
+
+fn models_paint(s: ModelsState, mut cmds: web.Cmds<ModelsMsg>) {
+    if s.pitch == 0u64 { return }
+    let r = models_picture(s, 118u64)
+    let c = web.Canvas2d.new()
+    paint_begin(mut c, s.stage, r.h.to_f32() * CELL)
+    paint_raster(mut c, r, 0.0, 0.0)
+    cmds.canvas2d(".graph-art", c.to_vec())
+}
+
+fn model_name(i: u64, en: bool) -> view str {
+    match i {
+        0u64 => tr(en, "ciclo de vida", "lifecycle"),
+        1u64 => tr(en, "apagamento", "erasure"),
+        2u64 => tr(en, "época", "epoch"),
+        _ => tr(en, "repetição", "retry"),
+    }
+}
+
+fn model_rule(i: u64, bug: bool, en: bool) -> view str {
+    match i {
+        0u64 => if bug { tr(en, "defeito: uma memória apagada pode voltar.", "defect: an erased memory can come back.") }
+            else { tr(en, "memória apagada não volta, e só memória viva é servida.", "an erased memory never returns, and only live ones are served.") },
+        1u64 => if bug { tr(en, "defeito: o apagamento é dado como pronto antes de limpar o WAL.", "defect: erasure is called finished before the WAL is clean.") }
+            else { tr(en, "o apagamento só termina quando o texto saiu do WAL.", "erasure is finished only once the text has left the WAL.") },
+        2u64 => if bug { tr(en, "defeito: a época de quem grava é ignorada.", "defect: the writer's epoch is ignored.") }
+            else { tr(en, "quem ficou numa época velha não grava.", "a writer left in an old epoch cannot write.") },
+        _ => if bug { tr(en, "defeito: cada nova tentativa grava outra vez.", "defect: every retry writes again.") }
+            else { tr(en, "repetir a mesma operação não duplica a memória.", "repeating an operation never duplicates the memory.") },
+    }
+}
+
+pub fn models_draw(s: ModelsState, mut v: web.View<ModelsMsg>) {
+    let en = s.en
+    v.cls("div", "tabs tabs-flush") { v =>
+        v.attr("role", "group")
+        v.attr("aria-label", tr(en, "modelos", "models"))
+        for i in 0..4u64 {
+            let key = "m$i"
+            v.el("button", key: key, class: "tab") { v =>
+                v.attr("type", "button")
+                v.aria(.Pressed(s.model == i))
+                v.text(model_name(i, en))
+                v.on_click(ModelsMsg.Pick(i))
+            }
+        }
+    }
+    v.cls("div", "bar try") { v =>
+        v.cls_text("p", "hint", model_rule(s.model, s.bug, en))
+        v.el("button", key: "bug", class: "play") { v =>
+            v.attr("type", "button")
+            v.aria(.Pressed(s.bug))
+            v.text(if s.bug { tr(en, "tirar o defeito", "remove the defect") } else { tr(en, "pôr um defeito", "plant a defect") })
+            v.on_click(ModelsMsg.Bug)
+        }
+    }
+    v.el("canvas", key: "graph", class: "art graph-art", role: "img") { v =>
+        let n = s.graph.nodes.len()
+        v.attr("aria-label", if en { "graph of $n states; each ring is a state" } else { "grafo de $n estados; cada anel é um estado" })
+    }
+    v.cls("p", "ruling") { v =>
+        v.attr("aria-live", "polite")
+        if s.graph.proved {
+            let states = s.graph.states
+            let steps = s.graph.edges.len()
+            v.cls_text("span", "ruling-ok", tr(en, "provado", "proved"))
+            v.cls_text("span", "ruling-text", if en { "$states states and $steps steps between them, all checked." } else { "$states estados e $steps passos entre eles, todos conferidos." })
+        } else {
+            v.cls_text("strong", "stamp", tr(en, "violado", "violated"))
+            v.cls("span", "ruling-text") { v =>
+                for i in 0..s.graph.trace.len() {
+                    if i > 0u64 { v.text(" → ") }
+                    v.text(s.graph.edges[s.graph.trace[i]].name)
+                }
+            }
+        }
+    }
+}
+
+fn models_listen(_s: ModelsState, mut sub: web.Subs<ModelsMsg>) {
+    sub.resize("w", .Select(".graph-art")) { e => ModelsMsg.Size(e) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => ModelsMsg.Still(on) }
+    sub.frame(FRAME) { e => ModelsMsg.Frame(e.dt_ms) }
+}
+
+pub fn models_app() -> web.App<ModelsState, ModelsMsg, ModelsProps> {
+    web.App.from("models", models_init, models_draw, models_on).listen(models_listen)
+}

@@ -1,0 +1,339 @@
+/// Two bots, one slot. A revision is a tile of sixteen rings: a bot can change the slot only while
+/// its tile still matches the one inside.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct HandoffProps { pub en: bool }
+
+/// One line of the transcript.
+@derive(Eq, Show)
+pub struct Entry {
+    pub bot: u8
+    pub verb: Verb
+    pub rev: u32
+    pub answer: Answer
+}
+
+/// The move on screen: who acts, with which tile, and what the slot held before and after.
+@derive(Eq, Show, Default)
+pub struct Travel {
+    pub bot: u8
+    pub tile: u32
+    pub before: u32
+    pub after: u32
+    pub refused: bool
+    pub carries: bool
+}
+
+@derive(Eq, Show, Default)
+pub struct HandoffState {
+    pub en: bool
+    pub slot: Slot
+    /// The revision each bot last saw, 0 for none.
+    pub known: Vec<u32>
+    pub log: Vec<Entry>
+    pub stage: Stage
+    pub sheet: RingSheet
+    pub pitch: u64
+    pub travel: Travel
+    /// Next step of the scripted run, or 0 when the reader is driving.
+    pub script: u32
+}
+
+@derive(Eq, Show)
+pub enum HandoffMsg {
+    Do { bot: u8, verb: Verb }
+    Play
+    Size(web.ResizeEvent)
+    Still(bool)
+    Frame(f32)
+}
+
+priv const TRAVEL_IN: f32 = 0.34
+priv const CHECK: f32 = 0.26
+priv const TRAVEL_END: f32 = 1.0
+/// The script holds each step this long, so its line can be read.
+priv const STEP_HOLD: f32 = 1.75
+priv const LOG_LINES: u64 = 5u64
+
+fn script_step(i: u32) -> Option<(u8, Verb)> {
+    match i {
+        1u32 => .Some((0u8, .Save)),
+        2u32 => .Some((1u8, .Resume)),
+        3u32 => .Some((1u8, .Take)),
+        4u32 => .Some((0u8, .Save)),
+        5u32 => .Some((1u8, .Done)),
+        _ => .None,
+    }
+}
+
+pub fn handoff_init(move p: HandoffProps) -> HandoffState {
+    let s = HandoffState { en: p.en, known: [0u32, 0u32], ..Default.default<HandoffState>() }
+    act(mut s, 0u8, .Save)
+    act(mut s, 1u8, .Resume)
+    s
+}
+
+/// Applies one command as `bot`, who presents the revision it last saw.
+fn act(mut s: HandoffState, bot: u8, verb: Verb) {
+    let i = bot.to_u64()
+    let rev = if verb is .Resume { 0u32 } else { s.known[i] }
+    let before = s.slot.rev
+    let answer = s.slot.run(verb, bot, rev, "")
+    if answer is .Open(r) | .Claimed(r) { s.known[i] = r }
+    if answer is .Finished | .NotFound { s.known[i] = 0u32 }
+    let refused = answer is .Conflict | .NotFound
+    s.travel = Travel { bot, tile: rev, before, after: s.slot.rev, refused, carries: answer is .Open(_) | .Claimed(_) }
+    if s.log.len() >= LOG_LINES { let _ = s.log.remove(0u64) catch { NotFound => return } }
+    s.log.push(Entry { bot, verb, rev, answer })
+}
+
+pub fn handoff_on(mut s: HandoffState, move msg: HandoffMsg, mut cmds: web.Cmds<HandoffMsg>) {
+    match msg {
+        .Do { bot, verb } => {
+            s.script = 0u32
+            act(mut s, bot, verb)
+            s.stage.start(mut cmds)
+            handoff_paint(s, mut cmds)
+        },
+        .Play => {
+            s.slot = Default.default<Slot>()
+            s.known = [0u32, 0u32]
+            s.log = []
+            s.script = 1u32
+            if s.stage.still {
+                while script_step(s.script) is .Some(step) { act(mut s, step.0, step.1); s.script += 1u32 }
+                s.script = 0u32
+                handoff_paint(s, mut cmds)
+                return
+            }
+            handoff_next(mut s, mut cmds)
+        },
+        .Size(e) => {
+            cmds.skip_draw()
+            if !s.stage.size(e) { return }
+            let pitch: u64 = if s.stage.w < 560.0 { 10u64 } else { 16u64 }
+            if pitch != s.pitch { s.pitch = pitch; s.sheet = RingSheet.trace(pitch + 1u64) }
+            if !s.stage.running { s.stage.clock = 1000.0 }
+            handoff_paint(s, mut cmds)
+        },
+        .Still(on) => {
+            cmds.skip_draw()
+            s.stage.still = on
+            if on { s.stage.running = false; s.stage.clock = 1000.0; handoff_paint(s, mut cmds) }
+        },
+        .Frame(dt) => {
+            let end = if s.script > 0u32 { STEP_HOLD } else { TRAVEL_END }
+            s.stage.step(dt, end, mut cmds)
+            if !s.stage.running && s.script > 0u32 { handoff_next(mut s, mut cmds); return }
+            cmds.skip_draw()
+            // Nothing moves while the script holds a finished step.
+            if s.stage.clock < TRAVEL_END + 0.05 || !s.stage.running { handoff_paint(s, mut cmds) }
+        },
+    }
+}
+
+fn handoff_next(mut s: HandoffState, mut cmds: web.Cmds<HandoffMsg>) {
+    let .Some(step) = script_step(s.script) else {
+        s.script = 0u32
+        s.stage.clock = 1000.0
+        handoff_paint(s, mut cmds)
+        return
+    }
+    act(mut s, step.0, step.1)
+    s.script += 1u32
+    s.stage.start(mut cmds)
+    handoff_paint(s, mut cmds)
+}
+
+/// The sixteen rings that stand for a revision. No revision is a blank tile.
+fn tile_bits(rev: u32) -> u32 {
+    if rev == 0u32 { return 0u32 }
+    // Never blank and never full: mix, then pin two corners.
+    ((hash2(rev, 77u32) & 0xffffu32) | 0x8000u32) & 0xfffeu32
+}
+
+struct Tile { a: u32, b: u32, t: f32, level: f32, hot: u32 }
+
+/// A tile whose rings turn from pattern `a` to `b`; rings in `hot` print in crimson.
+fn draw_tile(mut r: Raster, sheet: RingSheet, pitch: u64, x: i64, y: i64, tile: Tile) {
+    for half in [Half.Back, Half.Front] {
+        for i in 0..16u64 {
+            let bit = 0x8000u32 >> i.to_u32()
+            let from: f32 = if tile.a & bit != 0u32 { 1.0 } else { 0.0 }
+            let to: f32 = if tile.b & bit != 0u32 { 1.0 } else { 0.0 }
+            let on = from + (to - from) * tile.t
+            let frame = (on * (RING_FRAMES - 1u64).to_f32() + 0.5).to_u64()
+            let level = (0.3 + 0.7 * on) * tile.level
+            let hot: f32 = if tile.hot & bit != 0u32 { 1.0 } else { 0.0 }
+            r.ring(sheet, frame, x + ((i % 4u64) * pitch).to_i64(), y + ((i / 4u64) * pitch).to_i64(), level, hot, half)
+        }
+    }
+}
+
+pub fn handoff_picture(s: HandoffState) -> Raster {
+    let w = (s.stage.w / CELL).to_u64()
+    let side = s.pitch * 4u64
+    let h = side + 22u64
+    let r = Raster.new(w, h)
+    if w < side * 3u64 { return r }
+    let top: i64 = 11
+    let mid = (w / 2u64).to_i64() - (side / 2u64).to_i64()
+    let left: i64 = 1
+    let right = w.to_i64() - side.to_i64() - 1
+    let wire_y = (h / 2u64).to_i64()
+    let t = s.travel
+    let c = s.stage.clock
+    let arrive = ease_out(c, 0.0, TRAVEL_IN)
+    let back = ease_out(c, TRAVEL_IN + CHECK, 0.36)
+    let checking = c > TRAVEL_IN * 0.8 && c < TRAVEL_IN + CHECK + 0.1
+    // Wires from both bots to the slot.
+    for x in 0..w.to_i64() {
+        let mine = if t.bot == 0u8 { x < mid } else { x > mid + side.to_i64() }
+        let hot = if mine && c < TRAVEL_END { std.f32.max(0.0, 1.0 - c / TRAVEL_END) } else { 0.0 }
+        for dy in [-1i64, 1i64] { wire(mut r, x, wire_y + dy, hot) }
+    }
+    // The frame around the slot.
+    let gap: i64 = 5
+    let n = side.to_i64() + gap * 2
+    let lamp: u8 = if t.refused && c < TRAVEL_END { 40u8 } else { 120u8 }
+    let alarm: u8 = if t.refused && c > TRAVEL_IN && c < TRAVEL_END { unit_byte(1.0 - (c - TRAVEL_IN) / (TRAVEL_END - TRAVEL_IN)) } else { 0u8 }
+    r.fill(mid - gap, top - gap, n, n, 0u8, 0u8)
+    for k in 0..n {
+        for d in 0..2i64 {
+            r.put(mid - gap + k, top - gap + d, lamp, alarm)
+            r.put(mid - gap + k, top - gap + n - 1 - d, lamp, alarm)
+            r.put(mid - gap + d, top - gap + k, lamp, alarm)
+            r.put(mid - gap + n - 1 - d, top - gap + k, lamp, alarm)
+        }
+    }
+    let was = tile_bits(t.before)
+    let now = tile_bits(t.after)
+    let shown = tile_bits(t.tile)
+    let turned = if t.refused { 1.0 } else { ease_out(c, TRAVEL_IN + CHECK * 0.5, 0.34) }
+    let wrong = if t.refused && t.tile != 0u32 && checking { was ^ shown } else { 0u32 }
+    let inside = if s.slot.live || turned < 1.0 { 1.0 } else { 0.55 }
+    draw_tile(mut r, s.sheet, s.pitch, mid, top, Tile { a: was, b: now, t: turned, level: inside, hot: wrong })
+    // Each bot's own tile, at home or on its way.
+    for bot in 0..2u8 {
+        let home = if bot == 0u8 { left } else { right }
+        let known = tile_bits(s.known[bot.to_u64()])
+        let moving = bot == t.bot && c < TRAVEL_END
+        if !moving {
+            r.fill(home - 1, top - 1, side.to_i64() + 3, side.to_i64() + 3, 0u8, 0u8)
+            draw_tile(mut r, s.sheet, s.pitch, home, top, Tile { a: known, b: known, t: 1.0, level: 0.85, hot: 0u32 })
+            continue
+        }
+        // It stops at the frame and comes home with what the slot answered.
+        let dock = if bot == 0u8 { mid - gap - side.to_i64() - 3 } else { mid + side.to_i64() + gap + 3 }
+        let far = arrive * (1.0 - back)
+        let x = home + ((dock - home).to_f32() * far).to_i64()
+        let bits = if t.refused || back == 0.0 { shown } else { known }
+        r.fill(x - 1, top - 1, side.to_i64() + 3, side.to_i64() + 3, 0u8, 0u8)
+        draw_tile(mut r, s.sheet, s.pitch, x, top, Tile { a: bits, b: bits, t: 1.0, level: 0.95, hot: wrong })
+    }
+    r
+}
+
+fn handoff_paint(s: HandoffState, mut cmds: web.Cmds<HandoffMsg>) {
+    if s.pitch == 0u64 { return }
+    let r = handoff_picture(s)
+    let c = web.Canvas2d.new()
+    paint_begin(mut c, s.stage, r.h.to_f32() * CELL)
+    paint_raster(mut c, r, 0.0, 0.0)
+    cmds.canvas2d(".slot-art", c.to_vec())
+}
+
+fn verb_name(v: Verb) -> view str {
+    match v { .Save => "save", .Resume => "resume", .Take => "take", .Done => "done" }
+}
+
+fn bot_name(b: u8) -> view str { if b == 0u8 { "bot-a" } else { "bot-b" } }
+
+fn answer_text(a: Answer, en: bool) -> str {
+    match a {
+        .Open(r) => if en { "open, revision r$r" } else { "aberta, revisão r$r" },
+        .Claimed(r) => if en { "claimed, revision r$r" } else { "assumida, revisão r$r" },
+        .Finished => tr(en, "concluída, vaga livre", "done, slot free").to_owned(),
+        .Conflict => "op-conflict",
+        .NotFound => "not-found",
+    }
+}
+
+fn draw_bot(s: HandoffState, bot: u8, mut v: web.View<HandoffMsg>) {
+    let en = s.en
+    let known = s.known[bot.to_u64()]
+    v.cls("div", if bot == 0u8 { "bot" } else { "bot bot-right" }) { v =>
+        v.cls("p", "bot-name") { v =>
+            v.text(bot_name(bot))
+            v.cls_text("span", "bot-known", if known == 0u32 { tr(en, "sem revisão", "no revision").to_owned() } else if en { "holds r$known" } else { "tem r$known" })
+        }
+        v.cls("div", "bot-verbs") { v =>
+            v.attr("role", "group")
+            v.attr("aria-label", bot_name(bot))
+            for verb in [Verb.Save, Verb.Resume, Verb.Take, Verb.Done] {
+                let blocked = known == 0u32 && (verb is .Take | .Done)
+                // Keys are the island's own: the same one twice would send both taps to one bot.
+                let key = "${bot_name(bot)}-${verb_name(verb)}"
+                v.el("button", key: key, class: "act", disabled: blocked) { v =>
+                    v.attr("type", "button")
+                    v.text(verb_name(verb))
+                    v.on_click(HandoffMsg.Do { bot, verb })
+                }
+            }
+        }
+    }
+}
+
+/// What to try next, from where the slot stands.
+fn hint(s: HandoffState) -> view str {
+    let en = s.en
+    if s.script > 0u32 { return tr(en, "dois bots, uma tarefa.", "two bots, one task.") }
+    let stale = s.slot.live && ((s.known[0] != 0u32 && s.known[0] != s.slot.rev) || (s.known[1] != 0u32 && s.known[1] != s.slot.rev))
+    if stale { return tr(en, "um dos bots ficou com a revisão velha. tente salvar com ele.", "one bot holds an old revision. try to save with it.") }
+    if !s.slot.live { return tr(en, "vaga livre. qualquer bot pode salvar.", "the slot is free. either bot can save.") }
+    tr(en, "bot-a salvou e parou. assuma a tarefa com take no bot-b.", "bot-a saved and stopped. claim the task with take on bot-b.")
+}
+
+pub fn handoff_draw(s: HandoffState, mut v: web.View<HandoffMsg>) {
+    let en = s.en
+    v.cls("div", "bar try") { v =>
+        v.cls_text("p", "hint", hint(s))
+        v.el("button", key: "play", class: "play") { v =>
+            v.attr("type", "button")
+            v.text(tr(en, "ver a história", "play the story"))
+            v.on_click(HandoffMsg.Play)
+        }
+    }
+    v.el("canvas", key: "slot", class: "art slot-art", role: "img") { v =>
+        v.attr("aria-label", tr(en, "duas peças de anéis ligadas por fios a uma vaga central", "two tiles of rings wired to a slot in the middle"))
+    }
+    v.cls("div", "bots") { v => draw_bot(s, 0u8, mut v); draw_bot(s, 1u8, mut v) }
+    v.cls("ol", "log") { v =>
+        v.attr("aria-live", "polite")
+        v.attr("aria-label", tr(en, "comandos executados", "commands run"))
+        for i in 0..s.log.len() {
+            let e = s.log[i]
+            let bad = e.answer is .Conflict | .NotFound
+            v.cls("li", if bad { "log-line log-bad" } else { "log-line" }) { v =>
+                v.cls("span", "log-cmd") { v =>
+                    v.cls_text("span", "log-bot", bot_name(e.bot))
+                    let verb = verb_name(e.verb)
+                    let rev = e.rev
+                    v.text(if rev > 0u32 { " handoff $verb --rev r$rev" } else { " handoff $verb" })
+                }
+                v.cls_text("span", if bad { "stamp" } else { "log-answer" }, answer_text(e.answer, en))
+            }
+        }
+    }
+}
+
+fn handoff_listen(_s: HandoffState, mut sub: web.Subs<HandoffMsg>) {
+    sub.resize("w", .Select(".slot-art")) { e => HandoffMsg.Size(e) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => HandoffMsg.Still(on) }
+    sub.frame(FRAME) { e => HandoffMsg.Frame(e.dt_ms) }
+}
+
+pub fn handoff_app() -> web.App<HandoffState, HandoffMsg, HandoffProps> {
+    web.App.from("handoff", handoff_init, handoff_draw, handoff_on).listen(handoff_listen)
+}

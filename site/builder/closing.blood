@@ -1,0 +1,228 @@
+/// The sections that are plain HTML: the two databases, the limits, the install steps, the footer.
+namespace site
+
+/// Where a claim's evidence lives in the repository.
+pub fn source(path: str) -> str { "$REPO/blob/main/$path" }
+
+// ── Two databases ───────────────────────────────────────────────────────────
+
+/// One recorded reply as a line. What depends on the database is in crimson.
+fn reply_line(r: Reply, en: bool, mut v: web.View<()>) {
+    if r.created is .Some(_) {
+        v.text(pick(en, "criado em ", "created in "))
+        v.cls_text("span", "red", r.store)
+        return
+    }
+    if r.memory is .Some(m) {
+        v.text("${m.id} ${m.revision.text}")
+        return
+    }
+    if r.results is .Some(found) {
+        if found.is_empty() { v.text(pick(en, "nada encontrado", "nothing found")); return }
+        for i in 0..found.len() {
+            v.text("${found[i].memory.id} ${found[i].memory.revision.text}")
+            v.cls_text("span", "session-score", ra.figure(found[i].score.to_f32(), en))
+        }
+        return
+    }
+    if r.memoryId is .Some(id) {
+        let done = pick(en, "escondida dos agentes", "hidden from agents")
+        v.text("$id $done")
+        return
+    }
+    if r.redacted is .Some(ids) {
+        let done = pick(en, "apagada", "erased")
+        for i in 0..ids.len() { v.text("${ids[i]} $done") }
+        return
+    }
+    let state = r.integrity
+    let events = r.events
+    let schema = r.schemaVersion
+    v.text(if en { "integrity $state, $events events, " } else { "integridade $state, $events eventos, " })
+    v.cls_text("span", "red", if en { "schema $schema" } else { "esquema $schema" })
+}
+
+fn engine_panel(id: str, on: bool, steps: [EngineStep], postgres: bool, en: bool, mut v: web.View<()>) {
+    v.div(class: "panel engine", role: "tabpanel", hidden: !on) { v =>
+        v.attr("data-bw-panel-group", "db")
+        v.attr("data-bw-panel-id", id)
+        v.attr("data-name", if postgres { "PostgreSQL" } else { "SQLite" })
+        v.cls("ol", "session") { v =>
+            for i in 0..steps.len() {
+                let s = steps[i]
+                // Both say again what another line already shows.
+                if s.command.starts_with("relembra zoom") || s.command.starts_with("relembra recall") { continue }
+                v.cls("li", "session-step") { v =>
+                    v.cls_text("code", "session-cmd", s.command)
+                    v.cls("span", "session-reply") { v => reply_line(if postgres { s.postgres } else { s.sqlite }, en, mut v) }
+                }
+            }
+        }
+    }
+}
+
+pub fn engines(d: Data, en: bool, mut v: web.View<()>) {
+    let version = d.engines.postgresVersion
+    band(.{
+        id: pick(en, "bancos", "databases"),
+        title: pick(en, "dois bancos", "two databases"),
+        text: pick(en,
+            "SQLite num arquivo só seu, ou PostgreSQL quando várias máquinas dividem a memória. o binário fala com os dois direto, sem Node e sem espelho.",
+            "SQLite in a file of your own, or PostgreSQL when several machines share the memory. the binary talks to both directly, with no Node and no mirror."),
+        link: pick(en, "como ligar o PostgreSQL", "how to connect PostgreSQL"),
+        href: "$REPO#native-postgresql",
+    }, mut v) { v =>
+        v.cls("div", "tabs tabs-flush") { v =>
+            v.attr("role", "tablist")
+            v.attr("aria-label", pick(en, "banco de dados", "database"))
+            tab("db", "sqlite", "SQLITE", true, mut v)
+            tab("db", "postgres", "POSTGRESQL", false, mut v)
+        }
+        engine_panel("sqlite", true, d.engines.steps, false, en, mut v)
+        engine_panel("postgres", false, d.engines.steps, true, en, mut v)
+        v.cls_text("p", "caption", if en {
+            "one recorded v$VERSION session on each, PostgreSQL $version. only what is in crimson changes."
+        } else {
+            "a mesma sessão da v$VERSION gravada em cada um, com PostgreSQL $version. só muda o que está em carmim."
+        })
+    }
+}
+
+// ── Limits ──────────────────────────────────────────────────────────────────
+
+fn limit(name: str, text: str, mut v: web.View<()>) {
+    v.cls("div", "limit") { v =>
+        v.cls_text("dt", "limit-name", name)
+        v.cls("dd", "limit-text") { v => marked(text, mut v) }
+    }
+}
+
+pub fn limits(en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "limites", "limits"),
+        title: pick(en, "o que ele não faz", "what it does not do"),
+        text: pick(en, "leia antes de confiar nele.", "read this before you rely on it."),
+        link: pick(en, "modelo de confiança", "trust model"),
+        href: source("SECURITY.md"),
+    }, mut v) { v =>
+        v.cls("dl", "limits") { v =>
+            limit(pick(en, "escopo não é cofre", "a scope is not a vault"), pick(en,
+                "escopos separam registros dentro da mesma conta. agentes que não confiam um no outro precisam de contas do sistema separadas.",
+                "scopes separate records inside one account. agents that do not trust each other need separate system accounts."), mut v)
+            limit(pick(en, "a troca entre bots não autentica", "bot handoff does not authenticate"), pick(en,
+                "a chave isola os pontos de retomada. quem inicia o processo é que garante quem é o bot.",
+                "the key keeps checkpoints apart. whoever starts the process vouches for which bot it is."), mut v)
+            limit(pick(en, "PostgreSQL pede libpq", "PostgreSQL needs libpq"), pick(en,
+                "a biblioteca cliente precisa estar na máquina. WAL, réplicas e backups continuam com quem opera o banco.",
+                "the client library must be on the machine. WAL, replicas and backups stay with whoever runs the database."), mut v)
+            limit(pick(en, "extensões em JavaScript pedem Node ou Bun", "JavaScript extensions need Node or Bun"), pick(en,
+                "a CLI e o servidor MCP não precisam de nenhum dos dois.",
+                "the CLI and the MCP server need neither."), mut v)
+            limit(pick(en, "o apagamento para no arquivo do banco", "erasure ends at the database file"), pick(en,
+                "cópias, exportações e o histórico do seu agente ficam fora do alcance dele.",
+                "backups, exports and your agent's own history are beyond its reach."), mut v)
+            limit(pick(en, "Blood ainda é pré-alfa", "Blood is still pre-alpha"), pick(en,
+                "a linguagem muda entre versões. este projeto fixa a 0.0.25 e publica o SHA-256 de cada binário.",
+                "the language changes between versions. this project pins 0.0.25 and publishes each binary's SHA-256."), mut v)
+        }
+    }
+}
+
+// ── Install ─────────────────────────────────────────────────────────────────
+
+fn step(title: str, lines: [str], note: str, en: bool, mut v: web.View<()>) {
+    v.cls("li", "step") { v =>
+        v.cls_text("h3", "step-title", title)
+        commands(lines, en, mut v)
+        if !note.is_empty() { v.cls_text("p", "note", note) }
+    }
+}
+
+fn steps_for(file: str, sum: str, en: bool, mut v: web.View<()>) {
+    v.cls("ol", "steps") { v =>
+        step(pick(en, "baixe e confira", "download and check"), [
+            "curl -fLO $REPO/releases/download/v$VERSION/$file",
+            "curl -fLO $REPO/releases/download/v$VERSION/SHA256SUMS",
+            "$sum -c SHA256SUMS --ignore-missing",
+        ], pick(en, "a última linha precisa responder OK. se não responder, não execute o arquivo.", "the last line must answer OK. if it does not, do not run the file."), en, mut v)
+        step(pick(en, "ponha no PATH", "put it on your PATH"), [
+            "mkdir -p ~/.local/bin",
+            "install -m 755 $file ~/.local/bin/relembra",
+        ], "", en, mut v)
+        step(pick(en, "crie o banco e ligue o agente", "create the store and connect the agent"), [
+            "relembra init",
+            "relembra mcp-config",
+        ], pick(en,
+            "rode dentro do repositório. init mostra o hook para Claude Code e Codex. mcp-config mostra o trecho para o cliente MCP. nenhum dos dois edita sua configuração.",
+            "run them inside the repository. init prints the hook for Claude Code and Codex. mcp-config prints the snippet for your MCP client. neither edits your configuration."), en, mut v)
+        step(pick(en, "guarde o primeiro fato", "save the first fact"), [
+            pick(en, "relembra note \"Os testes precisam de TZ=UTC\"", "relembra note \"Tests need TZ=UTC\""),
+            pick(en, "relembra find testes", "relembra find tests"),
+        ], "", en, mut v)
+    }
+}
+
+pub fn install(en: bool, mut v: web.View<()>) {
+    band(.{
+        id: pick(en, "instalar", "install"),
+        title: pick(en, "instale", "install"),
+        text: pick(en, "um arquivo, sem instalador e sem conta.", "one file, no installer and no account."),
+        link: pick(en, "todas as versões", "all releases"),
+        href: "$REPO/releases",
+    }, mut v) { v =>
+        v.cls("div", "tabs tabs-flush") { v =>
+            v.attr("role", "tablist")
+            v.attr("aria-label", pick(en, "sistema", "system"))
+            tab("os", "steps-mac", "MACOS", true, mut v)
+            tab("os", "steps-linux", "LINUX", false, mut v)
+        }
+        v.div(class: "panel", role: "tabpanel", hidden: false) { v =>
+            v.attr("data-bw-panel-group", "os")
+            v.attr("data-bw-panel-id", "steps-mac")
+            v.attr("data-name", "macOS")
+            steps_for("relembra-darwin-arm64", "shasum -a 256", en, mut v)
+        }
+        v.div(class: "panel", role: "tabpanel", hidden: true) { v =>
+            v.attr("data-bw-panel-group", "os")
+            v.attr("data-bw-panel-id", "steps-linux")
+            v.attr("data-name", "Linux")
+            steps_for("relembra-linux-x64", "sha256sum", en, mut v)
+        }
+        v.cls("p", "caption") { v =>
+            v.text(pick(en, "macOS em Apple Silicon, ou Linux ", "macOS on Apple Silicon, or Linux "))
+            v.cls_text("span", "word", "x86-64")
+            v.text(pick(en,
+                " com glibc 2.38 ou mais nova e o SQLite do sistema. para usar de dentro do Node ou do Bun, veja ",
+                " with glibc 2.38 or newer and the system SQLite. to use it from Node or Bun, see "))
+            v.link("$REPO#use-from-node-or-bun", class: "inline") { v => v.text("relembra/blood") }
+            v.text(".")
+        }
+    }
+}
+
+// ── Footer ──────────────────────────────────────────────────────────────────
+
+pub fn footer(a: Assets, en: bool, mut v: web.View<()>) {
+    v.cls("footer", "foot") { v =>
+        v.cls("p", "foot-line") { v =>
+            v.text(pick(en, "relembra-blood v$VERSION, licença MIT. ", "relembra-blood v$VERSION, MIT licence. "))
+            v.link(REPO, class: "inline") { v => v.text(pick(en, "código", "source")) }
+            v.text(", ")
+            v.link(source("CHANGELOG.md"), class: "inline") { v => v.text(pick(en, "mudanças", "changes")) }
+            v.text(", ")
+            v.link("https://mneves75.github.io/relembra/", class: "inline") { v => v.text(pick(en, "a versão em TypeScript", "the TypeScript version")) }
+            v.text(".")
+        }
+        v.cls("p", "foot-line") { v =>
+            v.text(pick(en, "página feita em blood com ", "page written in blood with "))
+            v.link("https://github.com/anomalyco/blood-web", class: "inline") { v => v.text("blood-web") }
+            v.text(pick(en, ", no estilo de ", ", in the style of "))
+            v.link("https://blood-lang.org", class: "inline") { v => v.text("blood-lang.org") }
+            v.text(pick(en, ". projeto independente, sem vínculo com a equipe da linguagem. fontes ", ". an independent project, not affiliated with the language's team. typefaces "))
+            v.link("${a.base}/fonts/OpenMono-OFL.txt", class: "inline") { v => v.text("OpenMono") }
+            v.text(pick(en, " e ", " and "))
+            v.link("${a.base}/fonts/anton-OFL.txt", class: "inline") { v => v.text("Anton") }
+            v.text(pick(en, ", licença OFL.", ", OFL licence."))
+        }
+    }
+}

@@ -1,0 +1,14 @@
+/// Renders both languages of the site into a static folder.
+Package {
+    name: "relembra_site"
+    src: "."
+    entry: "site.main"
+    // .Env reads the output folder and BASE_PATH.
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: [.Fs, .Stdio, .Env]
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" }, caps: [] }
+        Dep { name: "web.build", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web/build" }, caps: [.Fs, .Stdio] }
+        Dep { name: "relembra_exhibits", caps: [] }
+    ]
+}

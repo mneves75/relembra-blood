@@ -1,0 +1,192 @@
+/// Search as an agent uses it: no accents, no exact plural, best match first. The words lose
+/// their accents, the memories move to their rank.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct SearchProps {
+    pub en: bool
+    pub memories: Vec<str>
+    pub samples: Vec<str>
+}
+
+@derive(Eq, Show, Default)
+pub struct SearchState {
+    pub en: bool
+    pub live: bool
+    pub memories: Vec<str>
+    pub samples: Vec<str>
+    pub query: str
+}
+
+@derive(Eq, Show)
+pub enum SearchMsg { Edit(str) }
+
+pub fn search_init(move p: SearchProps) -> SearchState {
+    let query = if p.samples.len() > 0u64 { p.samples[0].clone() } else { "" }
+    SearchState { en: p.en, memories: p.memories, samples: p.samples, query, live: false }
+}
+
+pub fn search_on(mut s: SearchState, move msg: SearchMsg, mut _cmds: web.Cmds<SearchMsg>) {
+    match msg { .Edit(text) => { s.query = text } }
+}
+
+/// A run of text that is or is not a word.
+@derive(Eq, Show)
+pub struct Piece { pub text: str, pub word: bool }
+
+/// Splits text where the tokenizer would, keeping every character.
+pub fn pieces(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let cur = ""
+    let word = false
+    for cp in text.chars() {
+        let is_word = match core.fold_codepoint(cp) { .None => word, .Some(b) => b != 32u8 }
+        if is_word != word && !cur.is_empty() {
+            out.push(Piece { text: cur, word })
+            cur = ""
+        }
+        word = is_word
+        cur.push_scalar(cp)
+    }
+    if !cur.is_empty() { out.push(Piece { text: cur, word }) }
+    out
+}
+
+/// The accent a letter carries, drawn on its own so it can fall: the plain letter and the mark.
+fn split_accent(cp: u32) -> Option<(str, str)> {
+    if cp < 0xC0u32 { return .None }
+    let .Some(b) = core.fold_codepoint(cp) else { return .None }
+    if b == 32u8 { return .None }
+    let c = if cp < 0xE0u32 { cp + 32u32 } else { cp }
+    let accent = if c == 0xE7u32 { "¸" }
+        else if c == 0xE3u32 || c == 0xF5u32 || c == 0xF1u32 { "~" }
+        else if c == 0xE2u32 || c == 0xEAu32 || c == 0xEEu32 || c == 0xF4u32 || c == 0xFBu32 { "^" }
+        else if c == 0xE0u32 || c == 0xE8u32 || c == 0xECu32 || c == 0xF2u32 || c == 0xF9u32 { "`" }
+        else if c == 0xE4u32 || c == 0xEBu32 || c == 0xEFu32 || c == 0xF6u32 || c == 0xFCu32 { "¨" }
+        else { "´" }
+    let plain = ""
+    plain.push_scalar(b.to_u32())
+    .Some((plain, accent.clone()))
+}
+
+/// One word of the query as search reads it.
+fn draw_term(word: str, t: Term, en: bool, mut v: web.View<SearchMsg>) {
+    v.cls("li", if t.stop { "term term-off" } else { "term" }) { v =>
+        v.cls("span", "term-word") { v =>
+            for cp in word.chars() {
+                if split_accent(cp) is .Some(pair) {
+                    v.cls("span", "fold") { v =>
+                        v.text(pair.0)
+                        v.cls("span", "accent") { v => v.attr("aria-hidden", "true"); v.text(pair.1) }
+                    }
+                } else if core.fold_codepoint(cp) is .Some(b) {
+                    let plain = ""
+                    plain.push_scalar(b.to_u32())
+                    v.text(plain)
+                }
+            }
+        }
+        if t.stop {
+            v.cls_text("span", "term-note", tr(en, "ignorada", "skipped"))
+        } else if t.stem != t.exact {
+            v.cls("span", "term-note") { v =>
+                v.text(tr(en, "ou ", "or "))
+                v.cls_text("span", "term-stem", t.stem)
+            }
+        }
+    }
+}
+
+fn matches(word: str, q: [Term]) -> bool {
+    let t = terms_of(word)
+    if t.is_empty() || q.is_empty() { return false }
+    if t[0].stop && !q[0].stop { return false }
+    for i in 0..q.len() { if q[i].exact == t[0].exact || q[i].stem == t[0].stem { return true } }
+    false
+}
+
+fn hits_line(n: u64, en: bool) -> str {
+    if n == 0u64 { return tr(en, "nada encontrado", "nothing found").to_owned() }
+    if n == 1u64 { return tr(en, "1 memória", "1 memory").to_owned() }
+    if en { "$n memories" } else { "$n memórias" }
+}
+
+pub fn search_draw(s: SearchState, mut v: web.View<SearchMsg>) {
+    let en = s.en
+    v.cls("div", "tabs tabs-flush") { v =>
+        v.attr("role", "group")
+        v.attr("aria-label", tr(en, "buscas de exemplo", "sample searches"))
+        for i in 0..s.samples.len() {
+            let key = "s$i"
+            v.el("button", key: key, class: "tab") { v =>
+                v.attr("type", "button")
+                v.aria(.Pressed(s.query == s.samples[i]))
+                v.text(s.samples[i])
+                v.on_click(SearchMsg.Edit(s.samples[i].clone()))
+            }
+        }
+    }
+    let hits = rank(s.memories, s.query)
+    let q = query_terms(s.query)
+    v.cls("div", "bar search-bar") { v =>
+        v.cls("label", "field") { v =>
+            v.cls_text("span", "field-name", "relembra find")
+            v.field("q", "", s.query, class: "typed", attrs: field_attrs(s.live, "80")) { move text => SearchMsg.Edit(text) }
+        }
+        v.cls("p", "reading") { v => v.attr("aria-live", "polite"); v.text(hits_line(hits.len(), en)) }
+    }
+    v.cls("ul", "terms") { v =>
+        v.attr("aria-label", tr(en, "como a busca lê as palavras", "how search reads the words"))
+        let parts = pieces(s.query)
+        let shown: u64 = 0u64
+        for i in 0..parts.len() {
+            if !parts[i].word { continue }
+            let t = terms_of(parts[i].text)
+            if t.is_empty() { continue }
+            shown += 1u64
+            // Keyed by the word itself: a new word arrives with its accents still on.
+            let key = "$i ${parts[i].text}"
+            v.el("li", key: key, class: "term-slot") { v =>
+                v.cls("ul", "term-one") { v => draw_term(parts[i].text, t[0], en, mut v) }
+            }
+        }
+        if shown == 0u64 { v.cls_text("li", "term-empty", tr(en, "digite uma palavra. um caractere solto não conta.", "type a word. a single character does not count.")) }
+    }
+    let top = if hits.len() > 0u64 { hits[0].score } else { 1.0f64 }
+    v.cls("div", "ranks") { v =>
+        v.attr("aria-hidden", "true")
+        v.attr("style", "--rows:${s.memories.len()}")
+        let next = hits.len()
+        for i in 0..s.memories.len() {
+            let place = next
+            let score: f64 = 0.0f64
+            for k in 0..hits.len() { if hits[k].memory == i { place = k; score = hits[k].score } }
+            if score == 0.0f64 { next += 1u64 }
+            let key = "m$i"
+            v.el("div", key: key, class: if score > 0.0f64 { "rank" } else { "rank rank-off" }) { v =>
+                v.attr("style", "--at:$place;--part:${std.text.fmt_f32_fixed((score / top).to_f32(), 3u64)}")
+                v.cls("p", "rank-text") { v =>
+                    let parts = pieces(s.memories[i])
+                    for k in 0..parts.len() {
+                        if parts[k].word && score > 0.0f64 && matches(parts[k].text, q) {
+                            v.cls_text("mark", "stamp", parts[k].text)
+                        } else {
+                            v.text(parts[k].text)
+                        }
+                    }
+                }
+                v.cls("span", "meter") { v => v.cls("span", "meter-fill") { _v => () } }
+                v.cls_text("span", "rank-score", if score > 0.0f64 { figure(score.to_f32(), en) } else { "0" })
+            }
+        }
+    }
+    v.cls("ol", "sr") { v =>
+        for k in 0..hits.len() { v.cls_text("li", "", s.memories[hits[k].memory]) }
+    }
+}
+
+fn search_live(mut s: SearchState, _env: web.Env, mut _cmds: web.Cmds<SearchMsg>) { s.live = true }
+
+pub fn search_app() -> web.App<SearchState, SearchMsg, SearchProps> {
+    web.App.from("search", search_init, search_draw, search_on).on_mount(search_live)
+}

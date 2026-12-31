@@ -1,0 +1,174 @@
+/* The sheet: near-black ground, one crimson, grey prose, printed stamps. The palette, stamp recipe
+   and grain follow blood-lang.org (anomalyco/blood, MIT). */
+@font-face { font-family: "OpenMono Kinky"; src: url("/fonts/openmono-kinky-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OpenMono Kinky"; src: url("/fonts/openmono-brand-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Anton"; src: url("/fonts/anton.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+/* Fallbacks with the same advance, so no word changes line when the fonts arrive. Local fonts are
+   named in full, because Chrome does not find a family by its short name. */
+@font-face { font-family: "Mono Fallback A"; src: local("Menlo Regular"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("DejaVuSansMono"); size-adjust: 99.66%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
+@font-face { font-family: "Mono Fallback B"; src: local("Consolas"); size-adjust: 109.13%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
+@font-face { font-family: "Mono Fallback C"; src: local("Courier New"), local("CourierNewPSMT"), local("Liberation Mono"), local("LiberationMono"), local("Roboto Mono"); size-adjust: 99.98%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
+@font-face { font-family: "Anton Fallback"; src: local("Impact"), local("Haettenschweiler"), local("Arial Narrow Bold"); size-adjust: 95.53%; ascent-override: 98%; descent-override: 18%; line-gap-override: 0%; }
+
+:root {
+  --ground: #0a0a0a;
+  --panel: #141413;
+  --red: #dc1f3a;
+  --red-up: #f23652;
+  --red-down: #c0182f;
+  --ink: #fff;
+  --ink-2: #a2a2a2;
+  --ink-3: #8c8c8c;
+  --line: #505050;
+  --hair: #242424;
+  --lit: #d1bc8c;
+  --type: #a8a195;
+  --mono: "OpenMono Kinky", "Mono Fallback A", "Mono Fallback B", "Mono Fallback C", ui-monospace, "SF Mono", Menlo, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--ground); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scrollbar-color: #3a3a3a var(--ground); }
+body { margin: 0; background: var(--ground); color: var(--ink); }
+
+.sheet {
+  position: relative;
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow-x: clip;
+  font: 400 15.5px/1.65 var(--mono);
+  font-variant-ligatures: none;
+  font-feature-settings: "calt" 0;
+  font-variant-numeric: tabular-nums lining-nums;
+  /* Exact advances, so a line breaks at the same word before and after the font arrives. */
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+}
+/* Coarse grain multiplied over everything, as if printed. */
+.sheet::after {
+  content: "";
+  position: absolute; inset: 0; z-index: 40; pointer-events: none;
+  mix-blend-mode: multiply; opacity: 0.24;
+  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='260' height='260'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' seed='11'/><feColorMatrix type='saturate' values='0'/><feComponentTransfer><feFuncR type='linear' slope='4' intercept='-1.1'/><feFuncG type='linear' slope='4' intercept='-1.1'/><feFuncB type='linear' slope='4' intercept='-1.1'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23g)'/></svg>") 0 0 / 260px 260px;
+}
+.ink { position: absolute; width: 0; height: 0; pointer-events: none; }
+::selection { background: var(--red); color: #fff; }
+a { color: inherit; text-decoration: none; }
+p, h1, h2, h3, figure, dl, dd, ol, ul { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+button, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+button {
+  appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none;
+  cursor: pointer; text-align: inherit;
+  -webkit-user-select: none; user-select: none; touch-action: manipulation;
+}
+:focus-visible { outline: 2px solid var(--red-up); outline-offset: 4px; }
+.red { color: var(--red-up); }
+.quiet-text { color: var(--ink-3); }
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* ── Layout ─────────────────────────────────────────────────────────────── */
+.page {
+  width: min(100% - 48px, 1200px);
+  margin: 0 auto;
+  padding: 98px 0 120px;
+}
+.top {
+  position: absolute; top: 0; right: 0; left: 0; z-index: 5;
+  padding: max(20px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 0 24px;
+  display: flex; justify-content: flex-end;
+}
+.top nav { display: flex; }
+.quiet { color: var(--ink-2); padding: 8px 12px; margin-right: -12px; }
+.quiet + .quiet { margin-left: 12px; }
+
+.wordmark { display: flex; align-items: center; gap: 12px; color: var(--red); font-weight: 400; line-height: 1; height: 52px; }
+.mark { width: 52px; height: 52px; flex: none; overflow: visible; }
+.mark-ring, .mark-wire { fill: currentColor; }
+.wordmark-text { font: 400 62px/52px "Anton", "Anton Fallback", Impact, sans-serif; letter-spacing: 0; filter: url(#ink-w); }
+
+.lead { max-width: 68ch; margin-top: 40px; font-size: 16px; line-height: 26px; text-wrap: pretty; }
+.lead + .lead { margin-top: 21px; }
+
+.band {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 0 70px;
+  margin-top: 148px;
+  scroll-margin-top: 40px;
+}
+.rail-title { font-size: 19px; line-height: 26px; font-weight: 400; letter-spacing: 0.02em; text-transform: uppercase; }
+.rail-text { margin-top: 14px; color: var(--ink-2); text-wrap: pretty; }
+.more { display: inline-block; margin-top: 26px; padding: 6px 0; color: var(--red-up); }
+.out { width: 0.62em; height: 0.62em; margin-left: 0.5em; }
+.body { min-width: 0; }
+
+/* ── Stamps, tabs, commands ─────────────────────────────────────────────── */
+.stamp {
+  position: relative; z-index: 0; isolation: isolate;
+  display: inline-block;
+  padding: 0 6px; line-height: 20px;
+  color: #0a0a0a; font-weight: 700; letter-spacing: 0.01em; white-space: nowrap;
+}
+.stamp::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--red); filter: url(#ink-0); }
+.stamp-1::before, .stamp-3::before { filter: url(#ink-1); }
+
+.tabs {
+  display: flex; gap: 22px; margin-top: 36px;
+  overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; white-space: nowrap;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  position: relative; flex: none; padding: 6px 0 8px;
+  color: var(--ink-2); letter-spacing: 0.03em; text-transform: uppercase;
+}
+.tab::before { content: ""; position: absolute; left: 0; right: 0; bottom: 1px; height: 1px; background: var(--line); }
+.tab::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--red);
+  filter: url(#ink-1); transform: scaleX(0); transform-origin: left;
+  transition: transform 180ms var(--ease);
+}
+.tab[aria-selected="true"], .tab[aria-pressed="true"] { color: var(--ink); }
+.tab[aria-selected="true"]::after, .tab[aria-pressed="true"]::after { transform: scaleX(1); }
+.tab:focus-visible { outline-offset: -2px; }
+
+.panel { margin-top: 18px; max-width: 880px; }
+.command {
+  display: flex; align-items: baseline; gap: 20px;
+  background: var(--panel); padding: 17px 22px; line-height: 26px;
+}
+.command code { flex: 1; min-width: 0; font: inherit; overflow-wrap: anywhere; }
+.command-line { display: block; }
+.command-url { word-break: break-all; }
+.word { white-space: nowrap; }
+.copy { flex: none; min-width: 8ch; padding: 8px 0; margin: -8px 0; text-align: right; color: var(--ink-3); }
+.copy[data-bw-copied] { color: var(--red-up); }
+.note { margin-top: 12px; color: var(--ink-3); text-wrap: pretty; }
+
+@media (hover: hover) and (pointer: fine) {
+  .quiet:hover, .copy:hover, .tab:hover { color: var(--ink); }
+  .more:hover { color: #fff; }
+}
+.copy:active, .tab:active, .more:active { opacity: 0.7; }
+
+@media (max-width: 900px) {
+  .band { grid-template-columns: minmax(0, 1fr); gap: 30px; margin-top: 104px; }
+  .rail-text { max-width: 62ch; }
+  .more { margin-top: 12px; }
+}
+@media (max-width: 560px) {
+  .page { width: calc(100% - 40px); padding-top: 84px; }
+  .top { padding-left: 20px; padding-right: 20px; }
+  .wordmark { height: 44px; gap: 10px; }
+  .mark { width: 44px; height: 44px; }
+  .wordmark-text { font-size: 52px; line-height: 44px; }
+  .lead { margin-top: 32px; font-size: 15px; line-height: 27px; }
+  .command { flex-direction: column; gap: 6px; padding: 15px 18px; }
+  .copy { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}

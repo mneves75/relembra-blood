@@ -1,0 +1,89 @@
+/// Writes the static site: `/` in Portuguese and `/en/` in English, both complete HTML before any
+/// script runs. `site-build <out-dir>`, run from `site/` by `build.sh`.
+namespace site
+
+/// What the pages need from the build.
+pub struct Assets {
+    pub wasm: str
+    pub base: str
+    pub css: str
+    pub adapter: str
+    pub og: str
+    pub icon: str
+}
+
+pub const VERSION: str = "0.5.0"
+pub const REPO: str = "https://github.com/mneves75/relembra-blood"
+
+fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback.clone()
+}
+
+/// The addresses of both languages, which every page names.
+struct Urls { pt: str, en: str }
+
+fn head_for(a: Assets, u: Urls, en: bool) -> web.Head {
+    let more: Vec<web.Head.Tag> = []
+    more.push(web.Head.Tag.link("alternate", u.pt).attr("hreflang", "pt-BR"))
+    more.push(web.Head.Tag.link("alternate", u.en).attr("hreflang", "en"))
+    more.push(web.Head.Tag.link("alternate", u.pt).attr("hreflang", "x-default"))
+    more.push(web.Head.Tag.script(a.adapter))
+    web.Head {
+        title: if en { "Relembra: permanent memory for coding agents" } else { "Relembra: memória permanente para agentes de código" },
+        description: if en {
+            "A native Blood binary that stores what your coding agents learn. CLI and MCP server, SQLite or PostgreSQL."
+        } else {
+            "Um binário nativo em Blood que guarda o que seus agentes de código aprendem. CLI e servidor MCP, SQLite ou PostgreSQL."
+        },
+        canonical: if en { u.en } else { u.pt },
+        viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+        icons: web.Icons { svg: a.icon.clone() },
+        lang: if en { "en" } else { "pt-BR" },
+        color_scheme: "dark",
+        theme_color: "#0a0a0a",
+        styles: [a.css.clone()],
+        preload_fonts: ["${a.base}/fonts/openmono-kinky-400.woff2", "${a.base}/fonts/openmono-brand-700.woff2", "${a.base}/fonts/anton.woff2"],
+        social: web.Social { card: .LargeImage, site_name: "Relembra", image: a.og.clone() },
+        more: move more,
+    }
+}
+
+fn build() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.json.Bad } {
+    let args = std.os.args()
+    let out_dir = if args.len() > 0u64 { args[0].clone() } else { "dist" }
+    let site = web.build.Site.new(out_dir)
+    site.clean = true
+    site.origin = env_or("SITE_ORIGIN", "https://mneves75.github.io")
+    site.base_path = env_or("BASE_PATH", "")
+    site.public_dir = "public"
+    // Hosts that read a `_headers` file can turn this on; GitHub Pages ignores it.
+    site.emit_cf_headers = true
+
+    let css = site.add_css_bundle("site.css", ["css/base.css", "css/exhibits.css"])?
+    let adapter = site.add_asset("canvas2d.js", "vendor/blood-canvas2d.min.js")?
+    let wasm = site.add_asset("exhibits.wasm", "target/exhibits.wasm")?
+    let a = Assets {
+        wasm, css, adapter,
+        base: site.base_path.clone(),
+        icon: site.url("/favicon.svg"),
+        og: site.canonical("/og.png"),
+    }
+    let data = load_data()?
+    let urls = Urls { pt: site.canonical("/"), en: site.canonical("/en/") }
+    for en in [false, true] {
+        let head = head_for(a, urls, en)
+        site.add_page(if en { "/en" } else { "/" }, head) { v => home(a, data, en, mut v) }
+    }
+    let report = site.build()?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ok = try { build()?; true } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("site: $kind at $path"); false },
+            std.json.Bad { expected, .. } => { std.sys.Stdio.eprintln("site: a file under data/ is not what the page expects: $expected"); false },
+        }
+        if ok { 0u8 } else { 1u8 }
+    }
+}

@@ -1,0 +1,83 @@
+/// Time for the exhibits. An exhibit asks for one frame at a time and only while something moves,
+/// so a page at rest requests none.
+namespace ra
+
+/// The part of an exhibit's state that decides whether and how it moves.
+@derive(Eq, Show, Default)
+pub struct Stage {
+    /// Width of the artwork in CSS pixels, 0 before the first measurement.
+    pub w: f32
+    pub dpr: f32
+    /// The reader asked for reduced motion: every change lands at once.
+    pub still: bool
+    /// The artwork has been on screen, so its opening move has been played.
+    pub seen: bool
+    pub fonts: bool
+    /// Seconds since the current move began.
+    pub clock: f32
+    pub running: bool
+}
+
+/// The name each exhibit gives its frame request.
+pub const FRAME: str = "f"
+
+/// Longest step one frame may advance, so a stalled tab does not skip a move.
+priv const FRAME_MAX_MS: f32 = 48.0
+
+/// Starts a move from its first instant, or lands it when motion is reduced.
+pub fn Stage.start<M>(mut s: Stage, mut cmds: web.Cmds<M>) {
+    if s.still { s.clock = 1000.0; s.running = false; return }
+    s.clock = 0.0
+    if !s.running { s.running = true; cmds.request_frame(FRAME) }
+}
+
+/// Keeps the clock and asks for frames until the caller's `Stage.step` says it is over.
+pub fn Stage.resume<M>(mut s: Stage, mut cmds: web.Cmds<M>) {
+    if s.still { s.clock = 1000.0; s.running = false; return }
+    if !s.running { s.clock = 0.0; s.running = true; cmds.request_frame(FRAME) }
+}
+
+/// Advances the clock by one frame. The move is over at `end` seconds.
+pub fn Stage.step<M>(mut s: Stage, dt_ms: f32, end: f32, mut cmds: web.Cmds<M>) {
+    if !s.running { return }
+    s.clock += std.f32.min(dt_ms, FRAME_MAX_MS) / 1000.0
+    if s.clock >= end { s.running = false } else { cmds.request_frame(FRAME) }
+}
+
+pub fn Stage.size(mut s: Stage, e: web.ResizeEvent) -> bool {
+    let same = std.f32.abs(e.width - s.w) < 0.5 && e.dpr == s.dpr
+    s.w = e.width
+    s.dpr = if e.dpr > 0.0 { e.dpr } else { 1.0 }
+    !same
+}
+
+/// 0 before `from`, 1 after `from + secs`, eased out between.
+pub fn ease_out(clock: f32, from: f32, secs: f32) -> f32 {
+    let t = std.f32.clamp((clock - from) / secs, 0.0, 1.0)
+    let u = 1.0 - t
+    1.0 - u * u * u
+}
+
+/// 0, up to 1 and back to 0 across `secs` seconds from `from`.
+pub fn bump(clock: f32, from: f32, secs: f32) -> f32 {
+    let t = (clock - from) / secs
+    if t <= 0.0 || t >= 1.0 { return 0.0 }
+    std.f32.sin(t * std.f32.PI)
+}
+
+/// Text for the reader's language.
+pub fn tr(en: bool, pt: view str, english: view str) -> view str { if en { english } else { pt } }
+
+/// The smaller and the larger of two counts.
+pub fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+pub fn most(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// Attributes of a field for free text. Until its island runs it is read-only, because nothing
+/// would hear what was typed.
+pub fn field_attrs(live: bool, longest: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [
+        ("maxlength", longest.clone()), ("autocapitalize", "off"), ("spellcheck", "false"), ("autocomplete", "off"),
+    ]
+    if !live { out.push(("readonly", "")) }
+    out
+}

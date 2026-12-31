@@ -1,0 +1,15 @@
+/// Every exhibit on the page, compiled to one WebAssembly module and rendered to HTML at build time.
+Package {
+    name: "relembra_exhibits"
+    src: "."
+    entry: "ra.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" }, caps: [] }
+        Dep { name: "core", caps: [] }
+        Dep { name: "verify_models", caps: [] }
+        Dep { name: "verify", source: .Blood, caps: [] }
+    ]
+}

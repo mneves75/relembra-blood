@@ -1,0 +1,21 @@
+/// The page's own walk of each model against the checker's verdict.
+namespace ra
+
+test "every model is proved as shipped, with every state the checker counts" {
+    for i in 0..4u64 {
+        let g = graph_of(i, false)
+        assert g.proved
+        assert g.trace.is_empty()
+        std.test.assert_eq("states of model $i", g.nodes.len(), g.states)
+    }
+}
+
+test "every planted defect is found by both, and the way to it starts at the first state" {
+    for i in 0..4u64 {
+        let g = graph_of(i, true)
+        assert !g.proved
+        assert !g.trace.is_empty()
+        assert g.nodes[g.edges[g.trace[0]].from].depth == 0u64
+        assert g.nodes[g.edges[g.trace[g.trace.len() - 1u64]].to].broken
+    }
+}
