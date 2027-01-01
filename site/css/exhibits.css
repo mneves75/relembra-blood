@@ -108,6 +108,10 @@
 .field-area .field-name { padding-top: 6px; }
 .typed-area { flex: 1; width: auto; height: 62px; resize: none; line-height: 24px; overflow-wrap: anywhere; }
 .tape-art { height: 154px; margin-top: 22px; }
+@container (max-width: 879.9px) { .tape-art { height: 160px; } }
+@container (max-width: 699.9px) { .tape-art { height: 200px; } }
+@container (max-width: 559.9px) { .tape-art { height: 224px; } }
+@container (max-width: 319.9px) { .tape-art { height: 196px; } }
 
 /* ── Handoff ────────────────────────────────────────────────────────────── */
 .slot-art { height: 172px; margin-top: 20px; }
@@ -219,10 +223,7 @@
   .accent { animation: none; }
 }
 /* The artwork changes its scale with the room it has, not with the window. */
-@container (max-width: 559.9px) {
-  .tape-art { height: 224px; }
-  .slot-art { height: 124px; }
-}
+@container (max-width: 559.9px) { .slot-art { height: 124px; } }
 /* Without scripts nothing answers a tap: show every panel and drop what only works live. */
 @media (scripting: none) {
   .panel[hidden] { display: block; }

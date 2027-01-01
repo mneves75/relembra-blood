@@ -109,7 +109,7 @@ pub fn guard_on(mut s: GuardState, move msg: GuardMsg, mut cmds: web.Cmds<GuardM
         .Size(e) => {
             cmds.skip_draw()
             if !s.stage.size(e) { return }
-            let pitch: u64 = if s.stage.w < 560.0 { 8u64 } else { 11u64 }
+            let (_, pitch) = tape_fit(s.stage.w)
             if pitch != s.pitch { s.pitch = pitch; s.sheet = RingSheet.trace(pitch) }
             if !s.stage.running { s.stage.clock = 1000.0 }
             guard_paint(s, mut cmds)
@@ -127,11 +127,17 @@ pub fn guard_on(mut s: GuardState, move msg: GuardMsg, mut cmds: web.Cmds<GuardM
     }
 }
 
-/// Rings per row: 40 on a wide page, 20 on a phone.
-fn tape_cols(w: f32) -> u64 { if w < 560.0 { 20u64 } else { 40u64 } }
+/// Rings per row and cells per ring, for a drawing `w` pixels wide.
+pub fn tape_fit(w: f32) -> (u64, u64) {
+    if w >= 880.0 { return (40u64, 11u64) }
+    if w >= 700.0 { return (35u64, 10u64) }
+    if w >= 560.0 { return (28u64, 10u64) }
+    if w >= 320.0 { return (20u64, 8u64) }
+    (20u64, 7u64)
+}
 
 pub fn guard_picture(s: GuardState) -> Raster {
-    let cols = tape_cols(s.stage.w)
+    let (cols, _) = tape_fit(s.stage.w)
     let rows = TAPE / cols
     let r = Raster.new(cols * s.pitch, rows * s.pitch)
     let refused = core.check_text(s.text) is .Some(_)
