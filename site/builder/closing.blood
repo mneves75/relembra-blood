@@ -69,7 +69,7 @@ pub fn engines(d: Data, en: bool, mut v: web.View<()>) {
         text: pick(en,
             "SQLite num arquivo só seu, ou PostgreSQL quando várias máquinas dividem a memória. o binário fala com os dois direto, sem Node e sem espelho.",
             "SQLite in a file of your own, or PostgreSQL when several machines share the memory. the binary talks to both directly, with no Node and no mirror."),
-        link: pick(en, "como ligar o PostgreSQL", "how to connect PostgreSQL"),
+        link: pick(en, "como ligar o PostgreSQL", "connecting PostgreSQL"),
         href: "$REPO#native-postgresql",
     }, mut v) { v =>
         v.cls("div", "tabs tabs-flush") { v =>

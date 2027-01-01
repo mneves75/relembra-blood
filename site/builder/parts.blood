@@ -69,19 +69,22 @@ pub fn tab(group: str, id: str, name: str, on: bool, mut v: web.View<()>) {
 /// Text to paste, with a copy button that works before any WebAssembly has loaded.
 pub fn command(text: str, en: bool, mut v: web.View<()>) { commands([text.clone()], en, mut v) }
 
+priv const SCHEME: str = "https://"
+
 /// One line that wraps between words, never inside a flag or a file name. An address may break
-/// anywhere, but the file it names moves down whole.
+/// anywhere after its scheme, but the file it names moves down whole.
 fn command_line(line: str, mut v: web.View<()>) {
     v.cls("span", "command-line") { v =>
         let first = true
         for word in line.split(" ") {
             if !first { v.text(" ") }
             first = false
-            if word.contains("https://") {
+            if word.starts_with(SCHEME) {
                 let b: [u8] = word
                 let cut = b.len()
                 while cut > 0u64 && b[cut - 1u64] != '/' { cut -= 1u64 }
-                v.cls_text("span", "command-url", word[0u64..cut])
+                v.cls_text("span", "word", SCHEME)
+                v.cls_text("span", "command-url", word[SCHEME.len()..cut])
                 v.cls_text("span", "word", word[cut..b.len()])
             } else if word.contains("-") {
                 v.cls_text("span", "word", word)
