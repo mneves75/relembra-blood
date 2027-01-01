@@ -21,10 +21,13 @@ script selects by itself. This folder is its own workspace, so the product stays
 - `app/` has one file per exhibit, plus `raster.blood` (the halftone rings) and `motion.blood`
   (time: an exhibit at rest asks for no frames).
 - `builder/` writes the HTML. `home.blood` and `closing.blood` hold the text of the page.
-- `data/` holds what was recorded from the released v0.5.0 binary. The tests compare the exhibits
-  with it.
-- `tools/record.py` and `tools/bench.mjs` make those files. Both check the binaries' published
-  SHA-256 first and use synthetic data only.
+- `data/` holds what was recorded from the released v0.5.0 binary, and in `bench.json` also from the
+  TypeScript release and the Rust build. The tests compare the exhibits with it.
+- `tools/record.py` and `tools/bench.mjs` make those files. Both check each binary's SHA-256 first
+  and use synthetic data only.
+- `tools/rust/` is a Rust build of the measured commands (`note`, `find`, `wake`, `check`, `mcp`),
+  made only for the benchmark. It links the system SQLite, as the released binary does, and neither
+  creates nor migrates a store. `tools/parity.mjs` checks that it gives the released binary's answers.
 - `vendor/` has the canvas adapter from blood-web and its licence. `public/fonts/` has the
   typefaces and theirs.
 
@@ -32,14 +35,19 @@ script selects by itself. This folder is its own workspace, so the product stays
 
 ```sh
 python3 -I site/tools/record.py /path/to/relembra-darwin-arm64 site/data
+
+cargo build --release --manifest-path site/tools/rust/Cargo.toml
+node site/tools/parity.mjs /path/to/blood/relembra-darwin-arm64 site/tools/rust/target/release/relembra-rust-bench
 node site/tools/bench.mjs --out site/data/bench.json \
   --impl blood=/path/to/blood/relembra-darwin-arm64,<sha256> \
-  --impl ts=/path/to/ts/relembra-darwin-arm64,<sha256>
+  --impl ts=/path/to/ts/relembra-darwin-arm64,<sha256> \
+  --impl rust=site/tools/rust/target/release/relembra-rust-bench,<sha256>
 ```
 
 `record.py` needs `pg_config` and the PostgreSQL server tools for its last file. Every `--impl`
-becomes a bar and a column on the page, so another implementation needs no change to the page.
-Measure on a quiet machine: the page prints the load it was measured under.
+becomes a bar and a column on the page, compared with the first one. The page has room for three.
+The text beside the table in `builder/home.blood` describes the results, so read it again after
+measuring. Measure on a quiet machine: the page prints the load it was measured under.
 
 ## Credits
 

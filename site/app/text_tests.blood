@@ -2,10 +2,10 @@
 namespace ra
 
 test "a comparison says which side is ahead, and calls near equals a tie" {
-    assert verdict(4.0, 24.0, "ms", true) == ("6.0× faster", true)
-    assert verdict(2.5, 0.5, "ms", false) == ("5,0× mais lento", false)
-    assert verdict(4.0, 32.0, "MB", false) == ("8,0× menor", true)
-    assert verdict(10.0, 10.2, "ms", true) == ("a tie", false)
+    std.test.assert_eq("ahead", verdict(4.0, 24.0, "ms", true), "6.0× faster")
+    std.test.assert_eq("behind", verdict(2.5, 0.5, "ms", false), "5,0× mais lento")
+    std.test.assert_eq("smaller", verdict(4.0, 32.0, "MB", false), "8,0× menor")
+    std.test.assert_eq("near", verdict(10.0, 10.2, "ms", true), "a tie")
 }
 
 test "figures keep three digits and the reader's decimal mark" {

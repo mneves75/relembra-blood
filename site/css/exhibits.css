@@ -34,12 +34,16 @@
 .meter { display: block; height: 14px; background: repeating-linear-gradient(135deg, transparent 0 4px, #2b2b2b 4px 5px); }
 .meter-fill {
   display: block; height: 100%; width: calc(var(--part) * 100%); min-width: 2px;
+  transform-origin: left;
+}
+.meter-fill, .fill-first {
   background:
     repeating-linear-gradient(135deg, rgb(10 10 10 / 0.3) 0 1px, transparent 1px 3px),
     linear-gradient(90deg, var(--red-down), var(--red) 70%, var(--red-up));
-  transform-origin: left;
 }
-.meter-other .meter-fill { background: repeating-linear-gradient(135deg, #6b6b6b 0 2px, #2a2a2a 2px 4px); }
+.fill-hatched { background: repeating-linear-gradient(135deg, #6b6b6b 0 2px, #2a2a2a 2px 4px); }
+.fill-solid { background: #9a9a9a; }
+.swatch { display: inline-block; width: 9px; height: 9px; margin-right: 7px; }
 
 .tabs-flush { margin-top: 0; }
 
@@ -52,10 +56,10 @@
 .bench .bench-name { width: 25ch; padding-right: 20px; }
 .bench .bench-bar { padding-right: 28px; }
 .bench tbody .bench-bar { padding-top: 26px; }
-.bench .bench-ratio { width: 21ch; color: var(--ink-2); white-space: nowrap; }
-.bench tbody .bench-ratio.red { color: var(--red-up); }
-.bench .bench-n { width: 14ch; text-align: right; white-space: nowrap; }
-.bench-version, .bench-p95 { display: block; color: var(--ink-3); font-size: 13px; line-height: 18px; }
+.bench .bench-n { width: 15ch; text-align: right; white-space: nowrap; }
+.bench-version, .bench-p95, .bench-ratio { display: block; color: var(--ink-3); font-size: 13px; line-height: 18px; }
+.bench-ratio { color: var(--ink-2); }
+.bench-who { display: none; }
 .bench .meter + .meter { margin-top: 4px; }
 .bench .meter { height: 12px; }
 .bench .meter-fill { animation: grow 460ms var(--ease) backwards; animation-delay: calc(var(--line) * 22ms); }
@@ -170,23 +174,19 @@
 
 @media (max-width: 1100px) {
   .bench .bench-name { width: 22ch; }
-  .bench .bench-ratio { width: 19ch; }
   .rank { grid-template-columns: minmax(0, 1fr) 110px 5ch; }
 }
-@media (max-width: 720px) {
-  /* A row becomes a block: the name and verdict, then both bars, then the numbers. */
+@container (max-width: 800px) {
+  /* A row becomes a block: the name, then the bars, then the numbers. */
   .bench, .bench tbody { display: block; }
   .bench thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .bench tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; padding-top: 24px; }
+  .bench tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding-top: 24px; }
   .bench tbody th, .bench tbody td, .bench tbody .bench-bar { padding: 0; width: auto; }
-  .bench .bench-name, .bench .bench-ratio { width: auto; }
-  .bench .bench-name { grid-area: 1 / 1; }
-  .bench .bench-ratio { grid-area: 1 / 2; text-align: right; }
-  .bench .bench-bar { grid-column: 1 / -1; }
-  .bench .bench-n { width: auto; text-align: left; }
-  .bench .bench-n + .bench-n { text-align: right; }
-  .bench .bench-n::before { content: attr(data-name) " "; color: var(--ink-3); }
-
+  .bench .bench-name, .bench .bench-bar { grid-column: 1 / -1; width: auto; }
+  .bench .bench-n { width: auto; text-align: left; white-space: normal; }
+  .bench-who { display: block; color: var(--ink-3); font-size: 13px; line-height: 20px; white-space: nowrap; }
+}
+@media (max-width: 720px) {
   .ranks { --row: 96px; }
   .rank { grid-template-columns: minmax(0, 1fr) 5ch; align-content: center; gap: 7px 14px; }
   .rank-text { grid-column: 1 / -1; font-size: 14px; line-height: 22px; white-space: normal; }
@@ -209,7 +209,8 @@
   .foot { width: calc(100% - 40px); }
 }
 @media (max-width: 380px) {
-  .bench .bench-n::before { display: block; }
+  .bench-who { font-size: 12px; }
+  .bench-who .swatch { width: 7px; height: 7px; margin-right: 5px; }
   .hint { min-height: 3lh; }
   .bot-name { flex-wrap: wrap; column-gap: 14px; row-gap: 0; }
   .bot-known { flex: 0 0 100%; }

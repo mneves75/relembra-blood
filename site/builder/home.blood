@@ -66,8 +66,8 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
         id: pick(en, "velocidade", "speed"),
         title: pick(en, "abre num instante", "opens at once"),
         text: pick(en,
-            "todo começo de sessão chama o binário a frio, e a frio ele ganha da referência em TypeScript em quase tudo. com o servidor MCP já aberto, a referência responde antes. os dois lados leram cópias do mesmo banco.",
-            "every session starts by calling the binary cold, and cold it beats the TypeScript reference almost everywhere. once the MCP server is open, the reference answers sooner. both sides read copies of one store."),
+            "todo começo de sessão chama o binário a frio. a frio ele ganha da referência em TypeScript em quase tudo e fica perto de uma versão em Rust, menos no wake. com o servidor MCP já aberto, as duas respondem antes. os três leram cópias do mesmo banco.",
+            "every session starts by calling the binary cold. cold, it beats the TypeScript reference almost everywhere and stays close to a Rust version, except on wake. once the MCP server is open, both answer sooner. all three read copies of one store."),
         link: pick(en, "amostras brutas", "raw samples"),
         href: source("site/data/bench.json"),
     }, mut v) { v =>
@@ -79,14 +79,21 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
         let warm = f.runs.warm
         let date = f.date
         let (low, high) = load_range(f)
+        let load = if low == high { "$low" } else if en { "$low to $high" } else { "de $low a $high" }
         v.cls("p", "caption") { v =>
             v.text(if en {
-                "median, lower is better. $cold cold runs and $warm warm calls each, interleaved. $cpu, $cores cores, load $low to $high, $os, $date. the reference is compiled with Bun. synthetic data. "
+                "median, lower is better. comparisons are with Blood. $cold cold runs and $warm warm calls each, interleaved. $cpu, $cores cores, load $load, $os, $date. the reference is compiled with Bun. synthetic data. "
             } else {
-                "mediana, menor é melhor. $cold execuções a frio e $warm chamadas a quente cada, intercaladas. $cpu, $cores núcleos, carga de $low a $high, $os, $date. a referência é compilada com Bun. dados sintéticos. "
+                "mediana, menor é melhor. as comparações são com o Blood. $cold execuções a frio e $warm chamadas a quente cada, intercaladas. $cpu, $cores núcleos, carga $load, $os, $date. a referência é compilada com Bun. dados sintéticos. "
             })
             v.link(source("site/tools/bench.mjs"), class: "inline") { v => v.text(pick(en, "o script", "the script")) }
             v.text(".")
+        }
+        v.cls("p", "caption") { v =>
+            v.link("$REPO/tree/main/site/tools/rust", class: "inline") { v => v.text(pick(en, "a versão em Rust", "the Rust version")) }
+            v.text(pick(en,
+                " foi feita só para esta medição: tem apenas os comandos medidos e dá as mesmas respostas. os números não comparam só linguagens. o Blood fala com o SQLite por uma camada em C, abre o banco a cada chamada do MCP e, no wake, lê por inteiro todas as memórias. as outras duas mantêm o banco aberto e só leem por inteiro as memórias que podem caber.",
+                " was made only for this measurement: it has just the measured commands and gives the same answers. the numbers compare more than languages. Blood talks to SQLite through a layer in C, opens the store on every MCP call and, on wake, reads every memory in full. the other two keep the store open and read in full only the memories that might fit."))
         }
     }
 }

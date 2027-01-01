@@ -1,11 +1,13 @@
 /// The measurements, one group at a time. Every implementation in the recorded file gets a bar and
-/// a column, in the file's order; the first one is the one the ratio speaks about.
+/// a column, in the file's order. Each column after the first says how it compares with the first.
 namespace ra
 
 @derive(Eq, Show, Default, web.Wire)
 pub struct BenchImpl {
     pub name: str
     pub version: str
+    /// Has the measured commands only, so its size is not compared.
+    pub partial: bool
 }
 
 @derive(Eq, Show, Default, web.Wire)
@@ -58,11 +60,11 @@ pub fn figure(x: f32, en: bool) -> str {
     if en { s } else { s.replace_ascii_byte('.', ',') }
 }
 
-/// How the first implementation compares with another: "4,1× mais rápido", or the reverse.
-pub fn verdict(ours: f32, theirs: f32, unit: str, en: bool) -> (str, bool) {
-    let better = ours < theirs
-    let ratio = if better { theirs / ours } else { ours / theirs }
-    if ratio < 1.05 { return (tr(en, "empate", "a tie").to_owned(), false) }
+/// How a measurement compares with the first implementation's: "4,1× mais lento", or the reverse.
+pub fn verdict(x: f32, first: f32, unit: str, en: bool) -> str {
+    let better = x < first
+    let ratio = if better { first / x } else { x / first }
+    if ratio < 1.05 { return tr(en, "empate", "a tie").to_owned() }
     let n = std.text.fmt_f32_fixed(ratio, if ratio >= 10.0 { 0u64 } else { 1u64 })
     let shown = if en { n } else { n.replace_ascii_byte('.', ',') }
     let word = if unit == "ms" {
@@ -70,7 +72,14 @@ pub fn verdict(ours: f32, theirs: f32, unit: str, en: bool) -> (str, bool) {
     } else {
         if better { tr(en, "menor", "smaller") } else { tr(en, "maior", "larger") }
     }
-    ("$shown× $word", better)
+    "$shown× $word"
+}
+
+/// The class of an implementation's fill, for its bars and the swatch beside its name.
+fn fill(k: u64) -> view str {
+    if k == 0u64 { return "fill-first" }
+    if k == 1u64 { return "fill-hatched" }
+    "fill-solid"
 }
 
 fn group_name(id: str, en: bool) -> view str {
@@ -114,12 +123,12 @@ pub fn bench_draw(s: BenchState, mut v: web.View<BenchMsg>) {
             v.tag("tr") { v =>
                 v.cls_text("th", "bench-name", tr(en, "operação", "operation"))
                 v.cls("th", "bench-bar") { v => v.attr("aria-hidden", "true"); v.text("") }
-                v.cls("th", "bench-ratio") { v => v.cls_text("span", "sr", tr(en, "comparação", "comparison")) }
                 for k in 0..s.impls.len() {
                     v.cls("th", if k == 0u64 { "bench-n red" } else { "bench-n" }) { v =>
                         v.attr("scope", "col")
+                        v.cls("span", "swatch ${fill(k)}") { _v => () }
                         v.text(s.impls[k].name)
-                        v.cls_text("span", "bench-version", s.impls[k].version)
+                        v.cls_text("span", "bench-version", if s.impls[k].partial { tr(en, "só para medir", "benchmark only").to_owned() } else { s.impls[k].version.clone() })
                     }
                 }
             }
@@ -138,20 +147,28 @@ pub fn bench_draw(s: BenchState, mut v: web.View<BenchMsg>) {
                     v.cls("td", "bench-bar") { v =>
                         v.attr("aria-hidden", "true")
                         for k in 0..row.cells.len() {
-                            v.cls("span", if k == 0u64 { "meter" } else { "meter meter-other" }) { v =>
+                            if row.group == "size" && s.impls[k].partial { continue }
+                            v.cls("span", "meter") { v =>
                                 v.attr("style", "--part:${std.text.fmt_f32_fixed(row.cells[k].median / top, 3u64)}")
-                                v.cls("span", "meter-fill") { _v => () }
+                                v.cls("span", "meter-fill ${fill(k)}") { _v => () }
                             }
                         }
                     }
-                    let (text, better) = if row.cells.len() > 1u64 { verdict(row.cells[0].median, row.cells[1].median, row.unit, en) } else { ("", false) }
-                    v.cls_text("td", if better { "bench-ratio red" } else { "bench-ratio" }, text)
                     for k in 0..row.cells.len() {
                         v.cls("td", "bench-n") { v =>
-                            v.attr("data-name", s.impls[k].name)
-                            v.text("${figure(row.cells[k].median, en)} ${row.unit}")
-                            if row.runs > 1u32 {
-                                v.cls_text("span", "bench-p95", "p95 ${figure(row.cells[k].p95, en)}")
+                            v.cls("span", "bench-who") { v =>
+                                v.attr("aria-hidden", "true")
+                                v.cls("span", "swatch ${fill(k)}") { _v => () }
+                                v.text(s.impls[k].name)
+                            }
+                            if row.group == "size" && s.impls[k].partial {
+                                v.cls_text("span", "bench-ratio", tr(en, "não se compara", "not comparable"))
+                            } else {
+                                v.text("${figure(row.cells[k].median, en)} ${row.unit}")
+                                if row.runs > 1u32 {
+                                    v.cls_text("span", "bench-p95", "p95 ${figure(row.cells[k].p95, en)}")
+                                }
+                                if k > 0u64 { v.cls_text("span", "bench-ratio", verdict(row.cells[k].median, row.cells[0].median, row.unit, en)) }
                             }
                         }
                     }

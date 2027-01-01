@@ -8,7 +8,7 @@ pub struct Machine { pub cpu: str, pub cores: u32, pub memory_gb: u32, pub os: s
 pub struct RunCounts { pub cold: u32, pub warm: u32 }
 
 @derive(Eq, Show, std.Json)
-pub struct Implementation { pub id: str, pub name: str, pub version: str, pub bytes: u64 }
+pub struct Implementation { pub id: str, pub name: str, pub version: str, pub partial: bool, pub bytes: u64 }
 
 @derive(Eq, Show, std.Json)
 pub struct LoadAverage { pub before: Vec<f64>, pub after: Vec<f64> }
@@ -165,7 +165,7 @@ pub fn bench_props(f: BenchFile, en: bool) -> ra.BenchProps {
     for i in 0..f.implementations.len() {
         let mb = f.implementations[i].bytes.to_f32() / 1000000.0
         sizes.push(ra.BenchCell { median: mb, p95: mb })
-        impls.push(ra.BenchImpl { name: f.implementations[i].name.clone(), version: f.implementations[i].version.clone() })
+        impls.push(ra.BenchImpl { name: f.implementations[i].name.clone(), version: f.implementations[i].version.clone(), partial: f.implementations[i].partial })
     }
     rows.push(ra.BenchRow { group: "size", pt: "executável, macOS arm64", en: "executable, macOS arm64", unit: "MB", runs: 1u32, cells: sizes })
     ra.BenchProps { en, impls, rows }
