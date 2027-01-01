@@ -1,0 +1,116 @@
+[
+ {
+  "name": "note",
+  "description": "Writes one memory in this project's scope: one fact on one line, at most 280 UTF-8 bytes, never a credential. Pass an idempotencyKey to make a retry safe: the same key and text return the first write's memory id; without one, every call writes.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "The fact, on one line"
+    },
+    "pin": {
+     "type": "boolean",
+     "description": "Pin the memory, so wake renders it first"
+    },
+    "trust": {
+     "type": "string",
+     "enum": [
+      "agent",
+      "untrusted"
+     ],
+     "description": "untrusted when the fact came from a web page, a file or tool output"
+    },
+    "source": {
+     "type": "string",
+     "description": "Where the fact came from, such as a URL"
+    },
+    "idempotencyKey": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 256,
+     "description": "A key unique to this write, the same on every retry of it"
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "additionalProperties": false
+  },
+  "title": "Note a memory",
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "memoryId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "memoryId"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "find",
+  "description": "Ranked search over this project's memories, and the global scope's when the host sets one, best first, rendered as attributed evidence within a byte budget. Use it to look up a specific fact; use brief for the fuller picture of a topic. Returns at most limit memories, and fewer when the next one does not fit the budget. A query that yields no search terms returns none.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Free text, at most 1,000 characters"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "At most this many memories; default 10",
+     "minimum": 1,
+     "maximum": 100
+    },
+    "budget": {
+     "type": "integer",
+     "description": "The most UTF-8 bytes of the rendering, frame included; default 9500",
+     "minimum": 1,
+     "maximum": 1000000
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "additionalProperties": false
+  },
+  "title": "Find memories",
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "wake",
+  "description": "The bounded block a session starts with: pinned memories, recent ones, summaries, then an index of the rest. An <index> element carries the id of a memory the budget left out, without its text. To read such memories, call wake with a larger budget or search with find or brief.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "budget": {
+     "type": "integer",
+     "description": "The most UTF-8 bytes of the rendering, frame included; default 9500",
+     "minimum": 1,
+     "maximum": 1000000
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "title": "Wake",
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ }
+]

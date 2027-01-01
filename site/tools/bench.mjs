@@ -1,8 +1,14 @@
-// Measures released Relembra binaries against each other and records the raw samples.
+// Measures Relembra's implementations against each other and records the raw samples. Blood and
+// TypeScript are the released binaries. Rust is site/tools/rust, built only for this comparison.
 //
 //   node site/tools/bench.mjs --out site/data/bench.json \
 //     --impl blood=/path/relembra-darwin-arm64,<sha256> \
-//     --impl ts=/path/relembra-darwin-arm64,<sha256>
+//     --impl ts=/path/relembra-darwin-arm64,<sha256> \
+//     --impl rust=/path/relembra-rust-bench,<sha256>
+//
+// The first one creates the store. Before anything is timed, all must give the same search results
+// and the same wake-up. Afterwards every store must hold the same number of notes and pass the
+// integrity check of every implementation.
 //
 // Every implementation runs the same command line on its own copy of one synthetic store, with an
 // empty environment. Runs are interleaved and the order inside a round rotates, so a load spike
@@ -14,7 +20,9 @@ import { cpus, loadavg, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const NAMES = { blood: "Blood", ts: "TypeScript" };
+const NAMES = { blood: "Blood", ts: "TypeScript", rust: "Rust" };
+/** Builds with the measured commands only. The page does not compare their size. */
+const PARTIAL = new Set(["rust"]);
 const SCOPE = "bench/synthetic";
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -31,7 +39,7 @@ const impls = args.flatMap((a, i) => (a === "--impl" ? [args[i + 1]] : [])).map(
   const [path, want] = rest.split(",");
   const bin = resolve(path);
   const sha256 = createHash("sha256").update(readFileSync(bin)).digest("hex");
-  if (sha256 !== want) throw new Error(`${id}: sha256 ${sha256} is not the published ${want}`);
+  if (sha256 !== want) throw new Error(`${id}: sha256 ${sha256} is not the expected ${want}`);
   return { id, name: NAMES[id] ?? id, bin, sha256, bytes: statSync(bin).size };
 });
 if (impls.length < 2) throw new Error("give at least two --impl id=path,sha256");
@@ -134,6 +142,12 @@ function session(impl, home) {
   };
 }
 
+/** Fails unless every store gives the same answer, read by its own implementation or all by one. */
+function agree(what, homes, argv, part, reader) {
+  const said = impls.map((i) => JSON.stringify(part(JSON.parse(run(reader ?? i, homes[i.id], argv).stdout).data)));
+  if (new Set(said).size !== 1 || said[0] === "[]") throw new Error(`implementations disagree on ${what}: ${said.map((t) => t.slice(0, 300)).join(" | ")}`);
+}
+
 const rows = [];
 const load = () => loadavg().map((x) => Math.round(x * 100) / 100);
 function record(row, samples, before) {
@@ -170,9 +184,8 @@ try {
       const check = JSON.parse(run(impl, homes[impl.id], ["check", "--json"]).stdout);
       if (check.ok === false) throw new Error(`${impl.id}: seeded store fails check`);
     }
-    const hits = impls.map((i) => JSON.parse(run(i, homes[i.id], ["find", "harbor", "--json"]).stdout));
-    const ids = hits.map((h) => JSON.stringify(h.data.results.map((r) => r.memory.id)));
-    if (new Set(ids).size !== 1 || ids[0] === "[]") throw new Error(`implementations disagree on find: ${ids.join(" | ").slice(0, 600)}`);
+    agree("find", homes, ["find", "harbor", "--json"], (d) => d.results.map((r) => [r.memory.id, r.memory.revision.text, r.score.toFixed(9)]));
+    agree("wake", homes, ["wake", "--json"], (d) => [d.memoryIds, d.text]);
 
     cold({ id: `wake-${memories}`, memories }, () => ["wake", "--json"], homes);
     cold({ id: `find-${memories}`, memories }, () => ["find", "harbor", "--json"], homes);
@@ -230,6 +243,7 @@ try {
       record({ id: `rss-mcp-${memories}`, memories, kind: "memory", unit: "MB", command: `relembra mcp · ${2 * (WARM + 20)} calls` }, samples, load());
       for (const impl of impls) await open[impl.id].close();
     }
+    for (const reader of impls) agree("the final count", homes, ["check", "--json"], (d) => [d.integrity, d.events, d.memories], reader);
   }
 
   const report = {
@@ -238,7 +252,7 @@ try {
     script: "site/tools/bench.mjs",
     machine: { cpu: cpus()[0].model, cores: cpus().length, memory_gb: Math.round(totalmem() / 2 ** 30), os: `macOS ${spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).stdout.trim()}`, kernel: `Darwin ${release()}`, node: process.version },
     runs: { cold: RUNS, warm: WARM },
-    implementations: impls.map(({ id, name, version, sha256, bytes, protocol }) => ({ id, name, version, sha256, bytes, protocol })),
+    implementations: impls.map(({ id, name, version, sha256, bytes, protocol }) => ({ id, name, version, partial: PARTIAL.has(id), sha256, bytes, protocol })),
     rows,
   };
   writeFileSync(out, `${JSON.stringify(report, null, 1).replace(/\[\s+([\d.,\s-]+?)\s+\]/g, (_, n) => `[${n.replace(/\s+/g, " ")}]`)}\n`);

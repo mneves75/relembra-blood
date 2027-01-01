@@ -1,0 +1,29 @@
+[package]
+name = "relembra-rust-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+description = "Relembra's measured commands in Rust, for the website's benchmark. Not a product."
+
+[dependencies]
+getrandom = "0.4"
+# No "bundled": the released Blood binary uses the system's SQLite, so this one does too.
+rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
+rustix = { version = "1.1", features = ["process", "system"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
