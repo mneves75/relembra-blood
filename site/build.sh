@@ -47,7 +47,8 @@ mkdir -p target
 "$BLOOD" pkg fetch
 if [ -z "${SITE_FAST:-}" ]; then
   "$BLOOD" check --all-errors
-  "$BLOOD" lint
+  # Only the site's own packages: lint fails on warnings, and the product is linted on its own pin.
+  "$BLOOD" lint app builder
   "$BLOOD" test --engine native
 fi
 
