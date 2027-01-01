@@ -59,3 +59,13 @@ test "the erased text is in the recorded file after note and retract, and gone a
         }
     }
 }
+
+// blood-web prefixes the addresses in the pages with BASE_PATH, but not those in a stylesheet.
+test "stylesheets ask for files by relative address, so the site can live in a folder" {
+    provide { std.sys.Host } {
+        for path in ["css/base.css", "css/exhibits.css"] {
+            let css = std.sys.Fs.read_text(path)?
+            if css.contains("url(\"/") || css.contains("url(/") || css.contains("url('/") { std.test.fail_msg("$path has an address from the root") }
+        }
+    }
+}

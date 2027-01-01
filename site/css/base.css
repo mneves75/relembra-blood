@@ -1,8 +1,8 @@
 /* The sheet: near-black ground, one crimson, grey prose, printed stamps. The palette, stamp recipe
    and grain follow blood-lang.org (anomalyco/blood, MIT). */
-@font-face { font-family: "OpenMono Kinky"; src: url("/fonts/openmono-kinky-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "OpenMono Kinky"; src: url("/fonts/openmono-brand-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
-@font-face { font-family: "Anton"; src: url("/fonts/anton.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OpenMono Kinky"; src: url("../fonts/openmono-kinky-400.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "OpenMono Kinky"; src: url("../fonts/openmono-brand-700.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Anton"; src: url("../fonts/anton.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 /* Fallbacks with the same advance, so no word changes line when the fonts arrive. Local fonts are
    named in full, because Chrome does not find a family by its short name. */
 @font-face { font-family: "Mono Fallback A"; src: local("Menlo Regular"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("DejaVuSansMono"); size-adjust: 99.66%; ascent-override: 92%; descent-override: 24%; line-gap-override: 0%; }
