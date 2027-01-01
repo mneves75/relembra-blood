@@ -1,0 +1,51 @@
+/// The small rules the exhibits show in words.
+namespace ra
+
+test "a comparison says which side is ahead, and calls near equals a tie" {
+    std.test.assert_eq("ahead", verdict(4.0, 24.0, "ms", true), "6.0× faster")
+    std.test.assert_eq("behind", verdict(2.5, 0.5, "ms", false), "5,0× mais lento")
+    std.test.assert_eq("smaller", verdict(4.0, 32.0, "MB", false), "8,0× menor")
+    std.test.assert_eq("near", verdict(10.0, 10.2, "ms", true), "a tie")
+}
+
+test "figures keep three digits and the reader's decimal mark" {
+    std.test.assert_eq("small", figure(0.772, false), "0,77")
+    std.test.assert_eq("tens", figure(29.46, true), "29.5")
+    std.test.assert_eq("hundreds", figure(120.02, true), "120")
+}
+
+test "a byte belongs to its whole character" {
+    let s = "açã🌱"
+    std.test.assert_eq("bytes", s.len(), 9u64)
+    std.test.assert_eq("characters", char_count(s), 4u64)
+    std.test.assert_eq("inside ç", char_at(s, 2u64), "ç")
+    std.test.assert_eq("inside the seedling", char_at(s, 7u64), "🌱")
+    std.test.assert_eq("past the end", char_at(s, 9u64), "")
+}
+
+test "the tape lights one ring per byte, and none for a refused text" {
+    let lit = tape_of("ação")
+    assert lit[0] == 1u8 && lit[1] == 2u8 && lit[2] == 2u8 && lit[6] == 0u8
+    for id in ["secret", "token", "lines", "hidden", "long"] {
+        for en in [false, true] {
+            assert core.check_text(guard_sample(id, en)) is .Some(_)
+            let dark = tape_of(guard_sample(id, en))
+            for i in 0..dark.len() { assert dark[i] == 0u8 }
+        }
+    }
+    for id in ["fact", "name"] { assert core.check_text(guard_sample(id, false)).is_none() }
+}
+
+test "the whole tape fits every width the page gives it" {
+    for w in 280u64..1500u64 {
+        let (cols, pitch) = tape_fit(w.to_f32())
+        std.test.assert_eq("full rows at $w", TAPE % cols, 0u64)
+        let wide = (cols * pitch).to_f32() * CELL
+        if wide > w.to_f32() { std.test.fail_msg("$cols rings need $wide px and have $w") }
+    }
+}
+
+test "a run of cells unpacks to its length" {
+    assert unpack("W4XZ2") == [0u8, 0u8, 0u8, 0u8, 1u8, 3u8, 3u8]
+    std.test.assert_eq("base 36", unpack("Ya0").len(), 360u64)
+}

@@ -1,0 +1,342 @@
+{
+ "pt": {
+  "memories": [
+   "Os testes precisam de TZ=UTC para passar",
+   "Configurações de produção ficam em config/prod.toml",
+   "Deploy de sexta precisa de duas aprovações",
+   "A API de pagamentos aceita 40 pedidos por segundo",
+   "Café da manhã da equipe: quinta, às nove",
+   "Migrações rodam antes do deploy, nunca depois",
+   "O cache de produção expira em dez minutos"
+  ],
+  "searches": [
+   {
+    "query": "configuracao producao",
+    "hits": [
+     {
+      "memory": 1,
+      "score": 1.91756447962214
+     },
+     {
+      "memory": 6,
+      "score": 1.20197042892157
+     }
+    ]
+   },
+   {
+    "query": "deploys",
+    "hits": [
+     {
+      "memory": 2,
+      "score": 0.600985214460785
+     },
+     {
+      "memory": 5,
+      "score": 0.557565411122448
+     }
+    ]
+   },
+   {
+    "query": "migração",
+    "hits": [
+     {
+      "memory": 5,
+      "score": 0.802433657377246
+     }
+    ]
+   },
+   {
+    "query": "CAFÉ",
+    "hits": [
+     {
+      "memory": 4,
+      "score": 1.72984462109508
+     }
+    ]
+   },
+   {
+    "query": "cafe",
+    "hits": [
+     {
+      "memory": 4,
+      "score": 1.72984462109508
+     }
+    ]
+   },
+   {
+    "query": "aprovação de sexta",
+    "hits": [
+     {
+      "memory": 2,
+      "score": 2.59476693164262
+     }
+    ]
+   },
+   {
+    "query": "de",
+    "hits": [
+     {
+      "memory": 2,
+      "score": 0.526376580781548
+     },
+     {
+      "memory": 6,
+      "score": 0.386630585883792
+     },
+     {
+      "memory": 3,
+      "score": 0.366213379755813
+     },
+     {
+      "memory": 1,
+      "score": 0.366213379755813
+     },
+     {
+      "memory": 0,
+      "score": 0.366213379755813
+     }
+    ]
+   },
+   {
+    "query": "producao cache deploy",
+    "hits": [
+     {
+      "memory": 6,
+      "score": 2.93181505001665
+     },
+     {
+      "memory": 2,
+      "score": 1.20197042892157
+     },
+     {
+      "memory": 5,
+      "score": 1.1151308222449
+     },
+     {
+      "memory": 1,
+      "score": 1.1151308222449
+     }
+    ]
+   },
+   {
+    "query": "tz utc",
+    "hits": [
+     {
+      "memory": 0,
+      "score": 3.45968924219016
+     }
+    ]
+   },
+   {
+    "query": "pedidos segundo segundo",
+    "hits": [
+     {
+      "memory": 3,
+      "score": 3.20973462950899
+     }
+    ]
+   },
+   {
+    "query": "xyz",
+    "hits": []
+   },
+   {
+    "query": "config prod toml",
+    "hits": [
+     {
+      "memory": 1,
+      "score": 4.81460194426348
+     }
+    ]
+   },
+   {
+    "query": "testes",
+    "hits": [
+     {
+      "memory": 0,
+      "score": 1.72984462109508
+     }
+    ]
+   },
+   {
+    "query": "em",
+    "hits": [
+     {
+      "memory": 6,
+      "score": 1.20020694179949
+     },
+     {
+      "memory": 1,
+      "score": 1.13682635727865
+     }
+    ]
+   },
+   {
+    "query": "nove quinta",
+    "hits": [
+     {
+      "memory": 4,
+      "score": 3.45968924219016
+     }
+    ]
+   },
+   {
+    "query": "para passar a api",
+    "hits": [
+     {
+      "memory": 0,
+      "score": 1.72984462109508
+     },
+     {
+      "memory": 3,
+      "score": 1.60486731475449
+     }
+    ]
+   }
+  ]
+ },
+ "en": {
+  "memories": [
+   "Tests need TZ=UTC to pass",
+   "Production settings live in config/prod.toml",
+   "Friday deploys need two approvals",
+   "The payments API accepts 40 requests per second",
+   "Team breakfast at the café: Thursday, nine sharp",
+   "Migrations run before the deploy, never after",
+   "The production cache expires in ten minutes"
+  ],
+  "searches": [
+   {
+    "query": "migration",
+    "hits": []
+   },
+   {
+    "query": "deploying",
+    "hits": []
+   },
+   {
+    "query": "cafe",
+    "hits": [
+     {
+      "memory": 4,
+      "score": 1.64042234024841
+     }
+    ]
+   },
+   {
+    "query": "production settings",
+    "hits": [
+     {
+      "memory": 1,
+      "score": 2.78025832313148
+     },
+     {
+      "memory": 6,
+      "score": 1.22583558398683
+     }
+    ]
+   },
+   {
+    "query": "the",
+    "hits": [
+     {
+      "memory": 6,
+      "score": 0.570501912693109
+     },
+     {
+      "memory": 5,
+      "score": 0.570501912693109
+     },
+     {
+      "memory": 4,
+      "score": 0.538638773952271
+     },
+     {
+      "memory": 3,
+      "score": 0.538638773952271
+     }
+    ]
+   },
+   {
+    "query": "approval friday",
+    "hits": [
+     {
+      "memory": 2,
+      "score": 2.64628609858037
+     }
+    ]
+   },
+   {
+    "query": "requests per second",
+    "hits": [
+     {
+      "memory": 3,
+      "score": 4.5986449371792
+     }
+    ]
+   },
+   {
+    "query": "tz utc",
+    "hits": [
+     {
+      "memory": 0,
+      "score": 3.52838146477382
+     }
+    ]
+   },
+   {
+    "query": "xyz",
+    "hits": []
+   },
+   {
+    "query": "caches expire",
+    "hits": [
+     {
+      "memory": 6,
+      "score": 0.882095366193456
+     }
+    ]
+   },
+   {
+    "query": "need",
+    "hits": [
+     {
+      "memory": 2,
+      "score": 1.22583558398683
+     },
+     {
+      "memory": 0,
+      "score": 1.22583558398683
+     }
+    ]
+   },
+   {
+    "query": "prod.toml",
+    "hits": [
+     {
+      "memory": 1,
+      "score": 3.28084468049682
+     }
+    ]
+   },
+   {
+    "query": "to pass the tests",
+    "hits": [
+     {
+      "memory": 0,
+      "score": 3.52838146477382
+     }
+    ]
+   },
+   {
+    "query": "nine thursday",
+    "hits": [
+     {
+      "memory": 4,
+      "score": 3.28084468049682
+     }
+    ]
+   }
+  ]
+ }
+}

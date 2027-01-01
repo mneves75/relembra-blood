@@ -1,0 +1,222 @@
+/// The page's artwork: a small grey picture with a crimson layer, printed as a one-bit halftone,
+/// and the ferrite ring every drawing is made of.
+namespace ra
+
+/// One byte of light and one of crimson per cell. A cell is `CELL` CSS pixels wide.
+@derive(Eq, Show, Default)
+pub struct Raster {
+    pub w: u64
+    pub h: u64
+    pub lum: Vec<u8>
+    pub red: Vec<u8>
+}
+
+/// CSS pixels per halftone cell.
+pub const CELL: f32 = 2.0
+
+/// Ordered 8x8 threshold matrix (Bayer), 0..63.
+priv const BAYER: [u8; 64] = [
+    0u8, 32u8, 8u8, 40u8, 2u8, 34u8, 10u8, 42u8,
+    48u8, 16u8, 56u8, 24u8, 50u8, 18u8, 58u8, 26u8,
+    12u8, 44u8, 4u8, 36u8, 14u8, 46u8, 6u8, 38u8,
+    60u8, 28u8, 52u8, 20u8, 62u8, 30u8, 54u8, 22u8,
+    3u8, 35u8, 11u8, 43u8, 1u8, 33u8, 9u8, 41u8,
+    51u8, 19u8, 59u8, 27u8, 49u8, 17u8, 57u8, 25u8,
+    15u8, 47u8, 7u8, 39u8, 13u8, 45u8, 5u8, 37u8,
+    63u8, 31u8, 55u8, 23u8, 61u8, 29u8, 53u8, 21u8,
+]
+
+pub fn Raster.new(w: u64, h: u64) -> Raster {
+    Raster { w, h, lum: Vec.filled<u8>(w * h, 0u8), red: Vec.filled<u8>(w * h, 0u8) }
+}
+
+pub fn unit_byte(x: f32) -> u8 { std.f32.clamp(x * 255.0, 0.0, 255.0).to_u8() }
+
+/// Wrapping 32-bit hash of a cell, for grain.
+@overflow(wrap)
+pub fn hash2(x: u32, y: u32) -> u32 {
+    let h: u32 = (x ^ 0x9e3779b9u32) * 0x85ebca6bu32
+    let g: u32 = (h ^ (y * 0xc2b2ae35u32)) * 0x27d4eb2fu32
+    g ^ (g >> 15u32)
+}
+
+/// Lightens one cell. Cells outside the picture are ignored.
+pub fn Raster.dot(mut r: Raster, x: i64, y: i64, lum: u8, red: u8) {
+    if x < 0 || y < 0 || x >= r.w.to_i64() || y >= r.h.to_i64() { return }
+    let i = y.to_u64() * r.w + x.to_u64()
+    if lum > r.lum[i] { r.lum[i] = lum }
+    if red > r.red[i] { r.red[i] = red }
+}
+
+/// Paints one cell over what is there.
+pub fn Raster.put(mut r: Raster, x: i64, y: i64, lum: u8, red: u8) {
+    if x < 0 || y < 0 || x >= r.w.to_i64() || y >= r.h.to_i64() { return }
+    let i = y.to_u64() * r.w + x.to_u64()
+    r.lum[i] = lum
+    r.red[i] = red
+}
+
+pub fn Raster.fill(mut r: Raster, x: i64, y: i64, w: i64, h: i64, lum: u8, red: u8) {
+    for dy in 0..h { for dx in 0..w { r.put(x + dx, y + dy, lum, red) } }
+}
+
+/// RGBA pixels: paper where the threshold matrix lets nothing through, white or crimson ink
+/// elsewhere. Density follows the square root of the light, so dim shapes keep their form and
+/// print darker instead of falling apart.
+pub fn Raster.print(r: Raster) -> Vec<u8> {
+    let density: Vec<u8> = Vec.with_capacity<u8>(256u64)
+    for i in 0..256u32 { density.push(unit_byte(std.f32.sqrt(i.to_f32() / 255.0))) }
+    let out: Vec<u8> = Vec.filled<u8>(r.w * r.h * 4u64, 0u8)
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let i = y * r.w + x
+            let l = r.lum[i].to_u32()
+            let c = r.red[i].to_u32()
+            let top = if c > l { c } else { l }
+            if top == 0u32 { continue }
+            let grain = hash2(x.to_u32(), y.to_u32()) & 31u32
+            let cut = BAYER[(y & 7u64) * 8u64 + (x & 7u64)].to_u32() * 3u32 + grain + 8u32
+            if density[top.to_u64()].to_u32() <= cut { continue }
+            let o = i * 4u64
+            if c > l {
+                out[o] = (72u32 + c * 11u32 / 16u32).to_u8()
+                out[o + 1u64] = (6u32 + c / 5u32).to_u8()
+                out[o + 2u64] = (16u32 + c / 4u32).to_u8()
+            } else {
+                let v = (34u32 + l * 55u32 / 64u32).to_u8()
+                out[o] = v
+                out[o + 1u64] = v
+                out[o + 2u64] = v
+            }
+            out[o + 3u64] = 255u8
+        }
+    }
+    out
+}
+
+// ── The ring ────────────────────────────────────────────────────────────────
+
+/// Frames between a core magnetised one way (frame 0, a zero) and the other (the last, a one).
+pub const RING_FRAMES: u64 = 11u64
+
+/// A ferrite core seen from every angle of its flip. `depth` is 0 outside the ring, 1 where the
+/// ring runs behind its wires and 2 where it runs in front.
+@derive(Eq, Show, Default)
+pub struct RingSheet {
+    pub n: u64
+    pub lum: Vec<u8>
+    pub depth: Vec<u8>
+}
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+
+fn dot3(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// Distance from `p` to a torus around the origin whose hole faces `n`, and how far along the
+/// tube's cross-section the point sits.
+fn torus(p: Vec3, n: Vec3, major: f32, minor: f32) -> (f32, f32, f32, f32) {
+    let up = dot3(p, n)
+    let ax = p.x - n.x * up
+    let ay = p.y - n.y * up
+    let az = p.z - n.z * up
+    let flat = std.f32.sqrt(ax * ax + ay * ay + az * az)
+    let q = flat - major
+    let d = std.f32.sqrt(q * q + up * up)
+    (d - minor, up, q, flat)
+}
+
+/// Traces the ring at `n` cells square for each frame of the flip.
+pub fn RingSheet.trace(n: u64) -> RingSheet {
+    let size = n * n * RING_FRAMES
+    let sheet = RingSheet { n, lum: Vec.filled<u8>(size, 0u8), depth: Vec.filled<u8>(size, 0u8) }
+    let half = n.to_f32() / 2.0
+    let major: f32 = 0.70
+    let minor: f32 = 0.235
+    for k in 0..RING_FRAMES {
+        let t = k.to_f32() / (RING_FRAMES - 1u64).to_f32()
+        // The core turns about the line of sight and opens towards the reader half way.
+        let turn = (t - 0.5) * std.f32.HALF_PI
+        let open = 0.56 + 0.5 * std.f32.sin(t * std.f32.PI)
+        let c = std.f32.cos(open)
+        let axis = Vec3 { x: std.f32.cos(turn) * c, y: std.f32.sin(turn) * c, z: std.f32.sin(open) }
+        for y in 0..n {
+            for x in 0..n {
+                let px = (x.to_f32() + 0.5 - half) / half
+                let py = (y.to_f32() + 0.5 - half) / half
+                let z: f32 = 1.2
+                let hit = false
+                for _s in 0..26 {
+                    let (d, _, _, _) = torus(Vec3 { x: px, y: py, z }, axis, major, minor)
+                    if d < 0.012 { hit = true; break }
+                    z -= d
+                    if z < -1.2 { break }
+                }
+                if !hit { continue }
+                let p = Vec3 { x: px, y: py, z }
+                let (_, up, q, flat) = torus(p, axis, major, minor)
+                let inv = 1.0 / std.f32.max(0.0001, flat)
+                let len = 1.0 / std.f32.max(0.0001, std.f32.sqrt(q * q + up * up))
+                let nx = ((p.x - axis.x * up) * inv * q + axis.x * up) * len
+                let ny = ((p.y - axis.y * up) * inv * q + axis.y * up) * len
+                let nz = ((p.z - axis.z * up) * inv * q + axis.z * up) * len
+                // Key light from the upper left, a low rim from the right.
+                let key = std.f32.max(0.0, nx * -0.46 + ny * -0.62 + nz * 0.64)
+                let rim = std.f32.max(0.0, nx * 0.80 + ny * 0.42 - nz * 0.30)
+                let shade = 0.07 + 0.66 * key + 0.75 * std.f32.pow(key, 12.0) + 0.20 * rim
+                let i = (k * n + y) * n + x
+                sheet.lum[i] = unit_byte(shade)
+                sheet.depth[i] = if z > 0.0 { 2u8 } else { 1u8 }
+            }
+        }
+    }
+    sheet
+}
+
+/// Which half of a ring to stamp.
+@derive(Copy, Eq, Show)
+pub enum Half { Back, Front, Both }
+
+/// Stamps frame `frame` with its top left at `x, y`. `level` scales its light; `hot` prints it
+/// in crimson.
+pub fn Raster.ring(mut r: Raster, s: RingSheet, frame: u64, x: i64, y: i64, level: f32, hot: f32, half: Half) {
+    let n = s.n
+    let k = least(frame, RING_FRAMES - 1u64)
+    for dy in 0..n {
+        for dx in 0..n {
+            let i = (k * n + dy) * n + dx
+            let d = s.depth[i]
+            if d == 0u8 { continue }
+            if half is .Back && d != 1u8 { continue }
+            if half is .Front && d != 2u8 { continue }
+            let l = s.lum[i].to_f32() / 255.0
+            let white = l * level * (1.0 - hot)
+            let red = if hot > 0.0 { (0.16 + l) * hot } else { 0.0 }
+            r.put(x + dx.to_i64(), y + dy.to_i64(), unit_byte(white), unit_byte(red))
+        }
+    }
+}
+
+// ── Canvas ──────────────────────────────────────────────────────────────────
+
+/// The face drawings label themselves in.
+pub const CANVAS_FONT: str = "400 13px \"OpenMono Kinky\", \"Mono Fallback A\", monospace"
+
+/// Sizes the canvas to the stage and clears it.
+pub fn paint_begin(mut c: web.Canvas2d, s: Stage, height: f32) {
+    c.size(s.w, height, s.dpr)
+    c.clear_rect(0.0, 0.0, s.w, height)
+}
+
+/// Prints `r` with its top left at `x, y`, every cell a sharp square.
+pub fn paint_raster(mut c: web.Canvas2d, r: Raster, x: f32, y: f32) { paint_cells(mut c, r, x, y, CELL) }
+
+/// The same with cells of `cell` CSS pixels.
+pub fn paint_cells(mut c: web.Canvas2d, r: Raster, x: f32, y: f32, cell: f32) {
+    let w = r.w.to_u32()
+    let h = r.h.to_u32()
+    c.offscreen_begin(1u32, w, h)
+    c.put_rgba(0u32, 0u32, w, h, r.print())
+    c.offscreen_end()
+    c.smoothing(false)
+    c.draw_offscreen(1u32, x, y, r.w.to_f32() * cell, r.h.to_f32() * cell)
+}

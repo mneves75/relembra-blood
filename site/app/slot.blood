@@ -1,0 +1,66 @@
+/// The rules of one handoff slot, as `relembra handoff` applies them. Tested step by step against
+/// a random walk recorded from the released binary.
+namespace ra
+
+@derive(Copy, Eq, Show)
+pub enum Verb { Save, Resume, Take, Done }
+
+/// What a command answered.
+@derive(Copy, Eq, Show)
+pub enum Answer {
+    /// The slot is open or claimed at this revision.
+    Open(u32)
+    Claimed(u32)
+    Finished
+    Conflict
+    NotFound
+}
+
+/// Revisions count up from 1 here; the binary issues random ones. 0 means no revision.
+@derive(Eq, Show, Default)
+pub struct Slot {
+    pub live: bool
+    pub claimed: bool
+    pub rev: u32
+    pub issued: u32
+    pub agent: u8
+    pub text: str
+}
+
+/// Runs one command. `rev` is the revision the caller presents.
+pub fn Slot.run(mut s: Slot, verb: Verb, agent: u8, rev: u32, text: str) -> Answer {
+    match verb {
+        .Save => {
+            // The first save needs no revision. Every later one must present the current one.
+            if s.live { if rev != s.rev { return .Conflict } } else if rev != 0u32 { return .Conflict }
+            s.live = true
+            s.claimed = false
+            s.agent = agent
+            s.text = text.clone()
+            s.issued += 1u32
+            s.rev = s.issued
+            .Open(s.rev)
+        },
+        .Resume => {
+            if !s.live { return .NotFound }
+            if s.claimed { .Claimed(s.rev) } else { .Open(s.rev) }
+        },
+        .Take => {
+            if !s.live { return .NotFound }
+            if rev != s.rev { return .Conflict }
+            s.claimed = true
+            s.agent = agent
+            s.issued += 1u32
+            s.rev = s.issued
+            .Claimed(s.rev)
+        },
+        .Done => {
+            if !s.live || rev != s.rev { return .Conflict }
+            s.live = false
+            s.claimed = false
+            s.rev = 0u32
+            s.text = ""
+            .Finished
+        },
+    }
+}

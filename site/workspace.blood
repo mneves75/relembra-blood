@@ -1,0 +1,11 @@
+/// The website is its own workspace: it builds with a newer Blood than the product's 0.0.25 pin.
+/// `build.sh` copies the product packages it runs into `.product/` first.
+Workspace {
+    toolchain: "0.0.29"
+    members: [
+        "app"
+        "builder"
+        ".product/core"
+        ".product/verify_models"
+    ]
+}

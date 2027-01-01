@@ -1,0 +1,351 @@
+/// The opening picture: a magnetic-core plane that stores the word the reader types, one byte of
+/// UTF-8 per column and one ring per bit.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct HeroProps {
+    pub en: bool
+    pub word: str
+}
+
+/// Rows of the plane, the highest bit first.
+priv const BITS: u64 = 8u64
+/// Seconds between one column being written and the next, and for one ring to flip.
+priv const COLUMN_GAP: f32 = 0.045
+priv const FLIP: f32 = 0.34
+priv const ROW_GAP: f32 = 0.014
+
+@derive(Eq, Show, Default)
+pub struct HeroState {
+    pub en: bool
+    pub live: bool
+    pub word: str
+    pub stage: Stage
+    pub cols: u64
+    pub pitch: u64
+    pub sheet: RingSheet
+    /// What each column held before the current write, what it is being given, and when.
+    pub from: Vec<u8>
+    pub to: Vec<u8>
+    pub at: Vec<f32>
+    pub sel: u64
+}
+
+@derive(Eq, Show)
+pub enum HeroMsg {
+    Edit(str)
+    Size(web.ResizeEvent)
+    Seen(bool)
+    Still(bool)
+    Fonts
+    Frame(f32)
+    Point { x: f32, width: f32 }
+    Key(str)
+}
+
+pub fn hero_init(move p: HeroProps) -> HeroState {
+    HeroState { en: p.en, word: p.word, ..Default.default<HeroState>() }
+}
+
+/// The whole character that byte `i` belongs to.
+pub fn char_at(s: str, i: u64) -> str {
+    let b: [u8] = s
+    if i >= b.len() { return "" }
+    let a = i
+    while a > 0u64 && (b[a] & 0xC0u8) == 0x80u8 { a -= 1u64 }
+    let e = char_end(b, a)
+    std.text.from_utf8_lossy(b[a..e])
+}
+
+/// One past the last byte of the character that starts at `a`.
+pub fn char_end(b: [u8], a: u64) -> u64 {
+    let e = a + 1u64
+    while e < b.len() && (b[e] & 0xC0u8) == 0x80u8 { e += 1u64 }
+    e
+}
+
+/// Unicode scalars in `s`.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0u64
+    let b: [u8] = s
+    for i in 0..b.len() { if (b[i] & 0xC0u8) != 0x80u8 { n += 1u64 } }
+    n
+}
+
+pub fn binary(b: u8) -> str {
+    let out = ""
+    for i in 0..8u8 { out.push(if (b >> (7u8 - i)) & 1u8 == 1u8 { "1" } else { "0" }) }
+    out
+}
+
+pub fn hex_byte(b: u8) -> str {
+    let digits: str = "0123456789ABCDEF"
+    let hi = (b >> 4u8).to_u64()
+    let lo = (b & 15u8).to_u64()
+    "${digits[hi..hi + 1u64]}${digits[lo..lo + 1u64]}"
+}
+
+/// How far ring `row` of column `col` has flipped, 0 to 1.
+fn flip_at(s: HeroState, col: u64, row: u64) -> f32 {
+    ease_out(s.stage.clock, s.at[col] + row.to_f32() * ROW_GAP, FLIP)
+}
+
+/// Sends the word to the plane: columns whose byte changes are written left to right.
+fn hero_write(mut s: HeroState, mut cmds: web.Cmds<HeroMsg>) {
+    if s.cols == 0u64 { return }
+    let next: Vec<u8> = []
+    let b: [u8] = s.word
+    for c in 0..s.cols { next.push(if c < b.len() { b[c] } else { 0u8 }) }
+    let base = if s.stage.running { s.stage.clock } else { 0.0 }
+    let queued: f32 = 0.0
+    for c in 0..s.cols {
+        if s.to[c] == next[c] {
+            if !s.stage.running { s.from[c] = s.to[c]; s.at[c] = -10.0 }
+            continue
+        }
+        // A column caught half way starts again from what it shows now.
+        let shown: u8 = 0u8
+        for row in 0..BITS {
+            let bit = 0x80u8 >> row.to_u8()
+            let now = if flip_at(s, c, row) > 0.5 { s.to[c] } else { s.from[c] }
+            shown = shown | (now & bit)
+        }
+        s.from[c] = shown
+        s.to[c] = next[c]
+        s.at[c] = base + queued * COLUMN_GAP
+        queued += 1.0
+    }
+    if queued > 0.0 { s.stage.resume(mut cmds) }
+    hero_paint(s, mut cmds)
+}
+
+fn hero_end(s: HeroState) -> f32 {
+    let last: f32 = 0.0
+    for i in 0..s.at.len() { last = std.f32.max(last, s.at[i]) }
+    last + FLIP + ROW_GAP * 8.0 + 0.25
+}
+
+fn hero_layout(mut s: HeroState) {
+    let pitch: u64 = if s.stage.w < 560.0 { 11u64 } else { 18u64 }
+    let cols = least(most((s.stage.w / CELL).to_u64() / pitch, 4u64), 64u64)
+    if s.pitch != pitch {
+        s.pitch = pitch
+        s.sheet = RingSheet.trace(pitch + 1u64)
+    }
+    if s.cols != cols {
+        s.cols = cols
+        s.from = Vec.filled<u8>(cols, 0u8)
+        s.to = Vec.filled<u8>(cols, 0u8)
+        s.at = Vec.filled<f32>(cols, -10.0)
+    }
+}
+
+/// Light and crimson of a wire cell: `hot` is the current in it.
+fn wire(mut r: Raster, x: i64, y: i64, hot: f32) {
+    let weave: f32 = if hash2(x.to_u32(), y.to_u32()) & 3u32 == 0u32 { 0.7 } else { 1.0 }
+    r.put(x, y, unit_byte((0.13 - 0.08 * hot) * weave), unit_byte(hot * weave))
+}
+
+fn hero_rings(s: HeroState, half: Half, mut r: Raster) {
+    let p = s.pitch.to_i64()
+    let len = s.word.len()
+    for c in 0..s.cols {
+        let picked = c == s.sel && c < len
+        for row in 0..BITS {
+            let bit = 0x80u8 >> row.to_u8()
+            let a: f32 = if s.from[c] & bit != 0u8 { 1.0 } else { 0.0 }
+            let b: f32 = if s.to[c] & bit != 0u8 { 1.0 } else { 0.0 }
+            let on = a + (b - a) * flip_at(s, c, row)
+            let frame = (on * (RING_FRAMES - 1u64).to_f32() + 0.5).to_u64()
+            let floor: f32 = if c < len { 0.34 } else { 0.15 }
+            let flash = if a != b { bump(s.stage.clock, s.at[c] + row.to_f32() * ROW_GAP, FLIP) } else { 0.0 }
+            let hot = if picked && on > 0.5 { 1.0 } else { flash * 0.9 }
+            r.ring(s.sheet, frame, c.to_i64() * p, row.to_i64() * p + 3, floor + (1.0 - floor) * on, hot, half)
+        }
+    }
+}
+
+/// The whole plane at the current instant: ring backs, the wires through the holes, ring fronts.
+pub fn hero_picture(s: HeroState) -> Raster {
+    let p = s.pitch.to_i64()
+    let r = Raster.new(s.cols * s.pitch + 1u64, BITS * s.pitch + 6u64)
+    let half = s.sheet.n.to_i64() / 2
+    hero_rings(s, .Back, mut r)
+    for c in 0..s.cols {
+        let picked = c == s.sel && c < s.word.len()
+        let drive = bump(s.stage.clock, s.at[c] - 0.05, FLIP + 0.2)
+        let hot = std.f32.max(drive, if picked { 0.62 } else { 0.0 })
+        for y in 0..r.h.to_i64() { wire(mut r, c.to_i64() * p + half, y, hot) }
+    }
+    for row in 0..BITS {
+        // A row wire carries current while any of its rings is being switched.
+        let bit = 0x80u8 >> row.to_u8()
+        let glow: f32 = 0.0
+        for c in 0..s.cols {
+            if (s.from[c] ^ s.to[c]) & bit != 0u8 {
+                glow = std.f32.max(glow, bump(s.stage.clock, s.at[c] + row.to_f32() * ROW_GAP - 0.05, FLIP + 0.1))
+            }
+        }
+        for x in 0..r.w.to_i64() { wire(mut r, x, row.to_i64() * p + half + 3, glow * 0.85) }
+    }
+    hero_rings(s, .Front, mut r)
+    r
+}
+
+fn hero_paint(s: HeroState, mut cmds: web.Cmds<HeroMsg>) {
+    if s.cols == 0u64 { return }
+    let r = hero_picture(s)
+    let c = web.Canvas2d.new()
+    let height = r.h.to_f32() * CELL + 24.0
+    paint_begin(mut c, s.stage, height)
+    paint_raster(mut c, r, 0.0, 0.0)
+    // The characters, one under each run of bytes.
+    c.font(CANVAS_FONT)
+    c.text_align(1u8)
+    let b: [u8] = s.word
+    let step = s.pitch.to_f32() * CELL
+    let i: u64 = 0u64
+    while i < b.len() && i < s.cols {
+        let e = char_end(b, i)
+        let picked = s.sel >= i && s.sel < e
+        c.fill_style(if picked { "#f23652" } else { "#a2a2a2" })
+        let mid = (i.to_f32() + least(e, s.cols).to_f32()) / 2.0 * step + 1.0
+        c.fill_text(std.text.from_utf8_lossy(b[i..e]), mid, height - 4.0)
+        i = e
+    }
+    cmds.canvas2d(".plane-art", c.to_vec())
+}
+
+fn hero_pick(mut s: HeroState, next: u64, mut cmds: web.Cmds<HeroMsg>) {
+    if next == s.sel { cmds.skip_draw(); return }
+    s.sel = next
+    hero_paint(s, mut cmds)
+}
+
+pub fn hero_on(mut s: HeroState, move msg: HeroMsg, mut cmds: web.Cmds<HeroMsg>) {
+    let n = least(s.word.len(), s.cols)
+    match msg {
+        .Edit(text) => {
+            s.word = text
+            s.sel = least(s.sel, most(s.word.len(), 1u64) - 1u64)
+            hero_write(mut s, mut cmds)
+        },
+        .Size(e) => {
+            cmds.skip_draw()
+            if !s.stage.size(e) { return }
+            hero_layout(mut s)
+            if s.stage.seen { hero_write(mut s, mut cmds) } else { hero_paint(s, mut cmds) }
+        },
+        .Seen(on) => {
+            cmds.skip_draw()
+            if !on || s.stage.seen { return }
+            s.stage.seen = true
+            hero_write(mut s, mut cmds)
+        },
+        .Still(on) => {
+            cmds.skip_draw()
+            s.stage.still = on
+            if on { s.stage.running = false; s.stage.clock = 1000.0; hero_paint(s, mut cmds) }
+        },
+        .Fonts => { cmds.skip_draw(); hero_paint(s, mut cmds) },
+        .Frame(dt) => {
+            cmds.skip_draw()
+            let end = hero_end(s)
+            s.stage.step(dt, end, mut cmds)
+            hero_paint(s, mut cmds)
+        },
+        .Point { x, width: _ } => {
+            if n == 0u64 { cmds.skip_draw(); return }
+            let c = (std.f32.max(0.0, x) / (s.pitch.to_f32() * CELL)).to_u64()
+            hero_pick(mut s, least(c, n - 1u64), mut cmds)
+        },
+        .Key(key) => {
+            if n == 0u64 { cmds.skip_draw(); return }
+            let at = least(s.sel, n - 1u64)
+            let next = if key == "ArrowRight" || key == "ArrowUp" { least(at + 1u64, n - 1u64) }
+                else if key == "Home" { 0u64 }
+                else if key == "End" { n - 1u64 }
+                else if at > 0u64 { at - 1u64 }
+                else { 0u64 }
+            hero_pick(mut s, next, mut cmds)
+        },
+    }
+}
+
+/// One line about the selected byte, or about an empty plane.
+pub fn hero_reading(s: HeroState) -> str {
+    let b: [u8] = s.word
+    if b.len() == 0u64 { return tr(s.en, "plano apagado: todos os anéis em zero", "blank plane: every ring at zero").to_owned() }
+    let i = least(s.sel, b.len() - 1u64)
+    let ch = char_at(s.word, i)
+    let shown = if ch == " " { tr(s.en, "espaço", "space").to_owned() } else { ch }
+    let bits = binary(b[i])
+    let hex = hex_byte(b[i])
+    "$shown · 0x$hex · $bits"
+}
+
+fn hero_count(s: HeroState) -> str {
+    let n = s.word.len()
+    let chars = char_count(s.word)
+    let rings = n * 8u64
+    let letters = if s.en {
+        if chars == 1u64 { "character" } else { "characters" }
+    } else {
+        if chars == 1u64 { "caractere" } else { "caracteres" }
+    }
+    let bytes = if n == 1u64 { "byte" } else { "bytes" }
+    let fits = if s.cols > 0u64 && n > s.cols {
+        let c = s.cols
+        if s.en { " the drawing shows the first $c bytes." } else { " o desenho mostra os primeiros $c bytes." }
+    } else { "" }
+    if s.en {
+        "$chars $letters, $n $bytes of UTF-8, $rings rings. each column is one byte and its top ring is worth 128.$fits"
+    } else {
+        "$chars $letters, $n $bytes de UTF-8, $rings anéis. cada coluna é um byte e o anel de cima vale 128.$fits"
+    }
+}
+
+pub fn hero_draw(s: HeroState, mut v: web.View<HeroMsg>) {
+    let n = most(s.word.len(), 1u64)
+    v.cls("div", "bar") { v =>
+        v.cls("label", "field") { v =>
+            v.cls_text("span", "field-name", tr(s.en, "grave uma memória", "store a memory"))
+            v.field("word", "", s.word, class: "typed", attrs: field_attrs(s.live, "64")) { move text => HeroMsg.Edit(text) }
+        }
+        v.cls("p", "reading") { v =>
+            v.attr("aria-live", "polite")
+            v.text(hero_reading(s))
+        }
+    }
+    v.el("canvas", key: "plane", class: "art plane-art", role: "slider") { v =>
+        v.attr("tabindex", "0")
+        v.attr("aria-label", tr(s.en, "byte lido no plano de memória", "byte read from the memory plane"))
+        v.attr("aria-valuemin", "1")
+        v.attr("aria-valuemax", "$n")
+        v.attr("aria-valuenow", "${least(s.sel + 1u64, n)}")
+        v.attr("aria-valuetext", hero_reading(s))
+        v.on(web.POINTER_MOVE) { e => Option.Some(HeroMsg.Point { x: e.local_x, width: e.width }) }
+        v.on(web.POINTER_DOWN) { e => Option.Some(HeroMsg.Point { x: e.local_x, width: e.width }) }
+        v.on(web.KEY_DOWN) { e => if is_step_key(e.key) { Option.Some(HeroMsg.Key(e.key.clone())) } else { Option.None } }
+    }
+    v.cls_text("p", "caption", hero_count(s))
+}
+
+/// Keys that move a selection along a drawing.
+pub fn is_step_key(k: str) -> bool {
+    k == "ArrowRight" || k == "ArrowLeft" || k == "ArrowUp" || k == "ArrowDown" || k == "Home" || k == "End"
+}
+
+fn hero_listen(_s: HeroState, mut sub: web.Subs<HeroMsg>) {
+    sub.resize("w", .Select(".plane-art")) { e => HeroMsg.Size(e) }
+    sub.intersect("see", .Select(".plane-art"), threshold: 0.15) { e => HeroMsg.Seen(e.visible) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => HeroMsg.Still(on) }
+    sub.fonts_ready("fonts", HeroMsg.Fonts)
+    sub.frame(FRAME) { e => HeroMsg.Frame(e.dt_ms) }
+}
+
+fn hero_live(mut s: HeroState, _env: web.Env, mut _cmds: web.Cmds<HeroMsg>) { s.live = true }
+
+pub fn hero_app() -> web.App<HeroState, HeroMsg, HeroProps> {
+    web.App.from("hero", hero_init, hero_draw, hero_on).listen(hero_listen).on_mount(hero_live)
+}

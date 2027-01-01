@@ -1,0 +1,5 @@
+Contact: https://github.com/mneves75/relembra-blood/security/advisories/new
+Expires: 2027-12-31T23:59:59Z
+Policy: https://github.com/mneves75/relembra-blood/security/policy
+Preferred-Languages: en, pt
+Canonical: https://mneves75.github.io/relembra-blood/.well-known/security.txt

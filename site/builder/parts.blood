@@ -1,0 +1,126 @@
+/// Pieces every section uses.
+namespace site
+
+/// Text in the page's language.
+pub fn pick(en: bool, pt: str, english: str) -> str { if en { english.clone() } else { pt.clone() } }
+
+/// Writes `s` with two marks: `[WORD]` is a red stamp and `{words}` are crimson.
+pub fn marked(s: str, mut v: web.View<()>) {
+    let b: [u8] = s
+    let from: u64 = 0u64
+    let i: u64 = 0u64
+    let stamps: u64 = 0u64
+    while i < b.len() {
+        let close: u8 = if b[i] == '[' { ']' } else if b[i] == '{' { '}' } else { i += 1u64; continue }
+        let e = i + 1u64
+        while e < b.len() && b[e] != close { e += 1u64 }
+        if from < i { v.text(s[from..i]) }
+        if close == ']' {
+            v.cls_text("strong", "stamp stamp-${stamps % 4u64}", s[i + 1u64..e])
+            stamps += 1u64
+        } else {
+            v.cls_text("span", "red", s[i + 1u64..e])
+        }
+        i = e + 1u64
+        from = i
+    }
+    if from < b.len() { v.text(s[from..b.len()]) }
+}
+
+/// A band: the narrow rail names the idea, the body shows it.
+pub struct Band {
+    pub id: str
+    pub title: str
+    pub text: str
+    pub link: str = ""
+    pub href: str = ""
+}
+
+pub fn band(b: Band, mut v: web.View<()>, body: (mut web.View<()>) -> ()) {
+    v.section(id: b.id, class: "band") { v =>
+        v.cls("div", "rail") { v =>
+            v.cls_text("h2", "rail-title", b.title)
+            v.cls("p", "rail-text") { v => marked(b.text, mut v) }
+            if !b.href.is_empty() { out_link(b.href, b.link, mut v) }
+        }
+        v.cls("div", "body") { v => body(mut v) }
+    }
+}
+
+pub fn out_link(href: str, text: str, mut v: web.View<()>) {
+    v.link(href, class: "more") { v =>
+        v.text(text)
+        v.el("svg", class: "out", decorative: true) { v =>
+            v.attr("viewBox", "0 0 10 10")
+            v.el("path") { v => v.attr("d", "M1 9 9 1M3 1h6v6"); v.attr("fill", "none"); v.attr("stroke", "currentColor"); v.attr("stroke-width", "1.6") }
+        }
+    }
+}
+
+/// One tab of a group that switches panels without WebAssembly.
+pub fn tab(group: str, id: str, name: str, on: bool, mut v: web.View<()>) {
+    v.el("button", class: "tab", role: "tab") { v =>
+        v.attr("type", "button")
+        v.tap(.Tab { group: group.clone(), panel: id.clone(), selected: on })
+        v.text(name)
+    }
+}
+
+/// Text to paste, with a copy button that works before any WebAssembly has loaded.
+pub fn command(text: str, en: bool, mut v: web.View<()>) { commands([text.clone()], en, mut v) }
+
+priv const SCHEME: str = "https://"
+
+/// One line that wraps between words, never inside a flag or a file name. An address may break
+/// anywhere after its scheme, but the file it names moves down whole.
+fn command_line(line: str, mut v: web.View<()>) {
+    v.cls("span", "command-line") { v =>
+        let first = true
+        for word in line.split(" ") {
+            if !first { v.text(" ") }
+            first = false
+            if word.starts_with(SCHEME) {
+                let b: [u8] = word
+                let cut = b.len()
+                while cut > 0u64 && b[cut - 1u64] != '/' { cut -= 1u64 }
+                v.cls_text("span", "word", SCHEME)
+                v.cls_text("span", "command-url", word[SCHEME.len()..cut])
+                v.cls_text("span", "word", word[cut..b.len()])
+            } else if word.contains("-") {
+                v.cls_text("span", "word", word)
+            } else {
+                v.text(word)
+            }
+        }
+    }
+}
+
+/// The same for several lines, copied together.
+pub fn commands(lines: [str], en: bool, mut v: web.View<()>) {
+    let text = ""
+    for i in 0..lines.len() {
+        if i > 0u64 { text.push("\n") }
+        text.push(lines[i])
+    }
+    v.cls("div", "command") { v =>
+        v.el("code") { v => for i in 0..lines.len() { command_line(lines[i], mut v) } }
+        v.el("button", class: "copy") { v =>
+            v.attr("type", "button")
+            v.attr("aria-label", if en { "copy: $text" } else { "copiar: $text" })
+            v.tap(.Copy { text: text.clone(), done: pick(en, "copiado", "copied") })
+            v.text(pick(en, "copiar", "copy"))
+        }
+    }
+}
+
+/// Our mark: one ferrite ring with a wire through it.
+pub fn mark(mut v: web.View<()>) {
+    v.el("svg", class: "mark", decorative: true) { v =>
+        v.attr("viewBox", "0 0 48 48")
+        v.el("path") { v => v.attr("class", "mark-ring"); v.attr("fill-rule", "evenodd"); v.attr("d", MARK_RING) }
+        v.el("path") { v => v.attr("class", "mark-wire"); v.attr("d", MARK_WIRE) }
+    }
+}
+
+priv const MARK_RING: str = "M38.4 9.6c-6-6-17.6-4.200-25.200 3.400S3.600 32.400 9.600 38.400s17.600 4.200 25.200-3.400S44.400 15.600 38.400 9.600ZM32.700 15.300c2.500 2.500.6 9-4.100 13.700s-11.200 6.600-13.700 4.100-.6-9 4.100-13.700 11.200-6.600 13.700-4.100Z"
+priv const MARK_WIRE: str = "M0 22h21v4H0ZM33 22h15v4H33Z"

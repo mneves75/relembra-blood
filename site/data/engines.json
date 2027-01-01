@@ -1,0 +1,366 @@
+{
+ "postgresVersion": "18.7",
+ "steps": [
+  {
+   "command": "relembra init",
+   "same": false,
+   "differs": [
+    "store"
+   ],
+   "sqlite": {
+    "scope": "demo",
+    "store": "/demo/lite/relembra.db",
+    "created": true
+   },
+   "postgres": {
+    "scope": "demo",
+    "store": "postgres",
+    "created": true
+   }
+  },
+  {
+   "command": "relembra note \"Café em Recife: reunião às quintas\"",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "memory": {
+     "id": "@1",
+     "scope": "demo",
+     "seq": 1,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Café em Recife: reunião às quintas",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    }
+   },
+   "postgres": {
+    "memory": {
+     "id": "@1",
+     "scope": "demo",
+     "seq": 1,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Café em Recife: reunião às quintas",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    }
+   }
+  },
+  {
+   "command": "relembra note \"Deploys precisam de TZ=UTC\"",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "memory": {
+     "id": "@2",
+     "scope": "demo",
+     "seq": 2,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Deploys precisam de TZ=UTC",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    }
+   },
+   "postgres": {
+    "memory": {
+     "id": "@2",
+     "scope": "demo",
+     "seq": 2,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Deploys precisam de TZ=UTC",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    }
+   }
+  },
+  {
+   "command": "relembra find \"cafe reuniao\"",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "results": [
+     {
+      "memory": {
+       "id": "@1",
+       "scope": "demo",
+       "seq": 1,
+       "pinned": false,
+       "notedAt": 0,
+       "revision": {
+        "number": 1,
+        "text": "Café em Recife: reunião às quintas",
+        "at": 0,
+        "provenance": {
+         "agent": "unknown",
+         "harness": "cli",
+         "model": "unknown",
+         "host": "host",
+         "trust": "agent",
+         "opId": "op"
+        }
+       },
+       "status": "live"
+      },
+      "score": 1.38629436111989
+     }
+    ]
+   },
+   "postgres": {
+    "results": [
+     {
+      "memory": {
+       "id": "@1",
+       "scope": "demo",
+       "seq": 1,
+       "pinned": false,
+       "notedAt": 0,
+       "revision": {
+        "number": 1,
+        "text": "Café em Recife: reunião às quintas",
+        "at": 0,
+        "provenance": {
+         "agent": "unknown",
+         "harness": "cli",
+         "model": "unknown",
+         "host": "host",
+         "trust": "agent",
+         "opId": "op"
+        }
+       },
+       "status": "live"
+      },
+      "score": 1.38629436111989
+     }
+    ]
+   }
+  },
+  {
+   "command": "relembra zoom @1",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "memory": {
+     "id": "@1",
+     "scope": "demo",
+     "seq": 1,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Café em Recife: reunião às quintas",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    },
+    "sources": []
+   },
+   "postgres": {
+    "memory": {
+     "id": "@1",
+     "scope": "demo",
+     "seq": 1,
+     "pinned": false,
+     "notedAt": 0,
+     "revision": {
+      "number": 1,
+      "text": "Café em Recife: reunião às quintas",
+      "at": 0,
+      "provenance": {
+       "agent": "unknown",
+       "harness": "cli",
+       "model": "unknown",
+       "host": "host",
+       "trust": "agent",
+       "opId": "op"
+      }
+     },
+     "status": "live"
+    },
+    "sources": []
+   }
+  },
+  {
+   "command": "relembra retract @2",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "memoryId": "@2"
+   },
+   "postgres": {
+    "memoryId": "@2"
+   }
+  },
+  {
+   "command": "relembra recall",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "memories": [
+     {
+      "id": "@1",
+      "scope": "demo",
+      "seq": 1,
+      "pinned": false,
+      "notedAt": 0,
+      "revision": {
+       "number": 1,
+       "text": "Café em Recife: reunião às quintas",
+       "at": 0,
+       "provenance": {
+        "agent": "unknown",
+        "harness": "cli",
+        "model": "unknown",
+        "host": "host",
+        "trust": "agent",
+        "opId": "op"
+       }
+      },
+      "status": "live"
+     }
+    ]
+   },
+   "postgres": {
+    "memories": [
+     {
+      "id": "@1",
+      "scope": "demo",
+      "seq": 1,
+      "pinned": false,
+      "notedAt": 0,
+      "revision": {
+       "number": 1,
+       "text": "Café em Recife: reunião às quintas",
+       "at": 0,
+       "provenance": {
+        "agent": "unknown",
+        "harness": "cli",
+        "model": "unknown",
+        "host": "host",
+        "trust": "agent",
+        "opId": "op"
+       }
+      },
+      "status": "live"
+     }
+    ]
+   }
+  },
+  {
+   "command": "relembra redact @1",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "redacted": [
+     "@1"
+    ],
+    "derived": []
+   },
+   "postgres": {
+    "redacted": [
+     "@1"
+    ],
+    "derived": []
+   }
+  },
+  {
+   "command": "relembra find cafe",
+   "same": true,
+   "differs": [],
+   "sqlite": {
+    "results": []
+   },
+   "postgres": {
+    "results": []
+   }
+  },
+  {
+   "command": "relembra check",
+   "same": false,
+   "differs": [
+    "schemaVersion",
+    "store"
+   ],
+   "sqlite": {
+    "scope": "demo",
+    "store": "/demo/lite/relembra.db",
+    "integrity": "ok",
+    "schemaVersion": 6,
+    "events": 4,
+    "memories": 1,
+    "erasurePending": {
+     "work": 0,
+     "carriers": 0
+    },
+    "walScrubPending": false
+   },
+   "postgres": {
+    "scope": "demo",
+    "store": "postgres",
+    "integrity": "ok",
+    "schemaVersion": 4,
+    "events": 4,
+    "memories": 1,
+    "erasurePending": {
+     "work": 0,
+     "carriers": 0
+    },
+    "walScrubPending": false
+   }
+  }
+ ]
+}

@@ -1,0 +1,116 @@
+/// The product's search over a handful of memories. Tokens, stems and stop words come from
+/// `packages/core`; the scoring follows `rb_rank_posting_indexed` in packages/store_sqlite3 and is
+/// tested against scores recorded from the released binary.
+namespace ra
+
+/// One word of a text: its folded form, its stem and whether search skips it.
+@derive(Eq, Show)
+pub struct Term {
+    pub exact: str
+    pub stem: str
+    pub stop: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub memory: u64
+    pub score: f64
+}
+
+pub fn terms_of(text: str) -> Vec<Term> {
+    let out: Vec<Term> = []
+    let toks = core.tokenize(text)
+    for i in 0..toks.len() {
+        out.push(Term { exact: toks[i].clone(), stem: core.stem_token(toks[i]), stop: core.is_stop_word(toks[i]) })
+    }
+    out
+}
+
+/// The query's distinct terms. Stop words count only when there is nothing else.
+pub fn query_terms(query: str) -> Vec<Term> {
+    let all = terms_of(query)
+    let kept: u64 = 0u64
+    for i in 0..all.len() { if !all[i].stop { kept += 1u64 } }
+    let out: Vec<Term> = []
+    for i in 0..all.len() {
+        if all[i].stop && kept > 0u64 { continue }
+        let seen = false
+        for k in 0..out.len() { if out[k].exact == all[i].exact { seen = true } }
+        if !seen && out.len() < core.MAX_QUERY_TERMS { out.push(all[i].clone()) }
+    }
+    out
+}
+
+fn count(doc: [Term], word: str, stems: bool, keep_stops: bool) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..doc.len() {
+        if doc[i].stop && !keep_stops { continue }
+        if stems { if doc[i].stem == word { n += 1u64 } } else { if doc[i].exact == word { n += 1u64 } }
+    }
+    n
+}
+
+fn idf(docs: u64, df: u64) -> f64 {
+    let n = docs.to_f64()
+    let d = df.to_f64()
+    std.f64.ln(1.0f64 + (n - d + 0.5f64) / (d + 0.5f64))
+}
+
+/// Memories that match `query`, best first; equal scores put the newer memory first.
+pub fn rank(memories: [str], query: str) -> Vec<Hit> {
+    let hits: Vec<Hit> = []
+    let q = query_terms(query)
+    let n = memories.len()
+    if q.is_empty() || n == 0u64 { return hits }
+    let keep_stops = q[0].stop
+    let docs: Vec<Vec<Term>> = []
+    let lengths: Vec<u64> = []
+    let total: u64 = 0u64
+    for i in 0..n {
+        let doc = terms_of(memories[i])
+        let len: u64 = 0u64
+        for k in 0..doc.len() { if keep_stops || !doc[k].stop { len += 1u64 } }
+        total += len
+        lengths.push(len)
+        docs.push(move doc)
+    }
+    let avg = if total == 0u64 { 1.0f64 } else { total.to_f64() / n.to_f64() }
+    let scores: Vec<f64> = Vec.filled<f64>(n, 0.0f64)
+    for t in 0..q.len() {
+        let df_exact: u64 = 0u64
+        let df_stem: u64 = 0u64
+        for i in 0..n {
+            if count(docs[i], q[t].exact, false, keep_stops) > 0u64 { df_exact += 1u64 }
+            if count(docs[i], q[t].stem, true, keep_stops) > 0u64 { df_stem += 1u64 }
+        }
+        let idf_exact = idf(n, df_exact)
+        let idf_stem = idf(n, df_stem)
+        for i in 0..n {
+            let norm = core.BM25_K1 * (1.0f64 - core.BM25_B + (core.BM25_B * lengths[i].to_f64()) / avg)
+            let e = count(docs[i], q[t].exact, false, keep_stops).to_f64()
+            let s = count(docs[i], q[t].stem, true, keep_stops).to_f64()
+            if e > 0.0f64 {
+                scores[i] += (idf_exact * e * (core.BM25_K1 + 1.0f64)) / (e + norm)
+            } else if s > 0.0f64 {
+                scores[i] += core.BM25_STEM_WEIGHT * ((idf_stem * s * (core.BM25_K1 + 1.0f64)) / (s + norm))
+            }
+        }
+    }
+    for i in 0..n { if scores[i] > 0.0f64 { hits.push(Hit { memory: i, score: scores[i] }) } }
+    // Insertion sort: a page's worth of memories.
+    for i in 1..most(hits.len(), 1u64) {
+        let k = i
+        while k > 0u64 && before(hits[k], hits[k - 1u64]) {
+            let a = hits[k]
+            hits[k] = hits[k - 1u64]
+            hits[k - 1u64] = a
+            k -= 1u64
+        }
+    }
+    hits
+}
+
+fn before(a: Hit, b: Hit) -> bool {
+    if a.score != b.score { return a.score > b.score }
+    a.memory > b.memory
+}

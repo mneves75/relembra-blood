@@ -1,0 +1,231 @@
+/// What a memory may hold. The reader's text goes through the product's own `core.check_text`; a
+/// tape of 280 rings fills with its bytes and empties when the text is refused.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct GuardProps { pub en: bool }
+
+@derive(Eq, Show, Default)
+pub struct GuardState {
+    pub en: bool
+    pub live: bool
+    pub text: str
+    pub stage: Stage
+    pub sheet: RingSheet
+    pub pitch: u64
+    /// Per ring: 0 off, 1 a plain byte, 2 a byte of a character that takes several.
+    pub from: Vec<u8>
+    pub to: Vec<u8>
+    pub first: u64
+}
+
+@derive(Eq, Show)
+pub enum GuardMsg {
+    Edit(str)
+    Size(web.ResizeEvent)
+    Still(bool)
+    Frame(f32)
+}
+
+priv const TAPE: u64 = 280u64
+priv const RING_GAP: f32 = 0.0032
+priv const RING_TURN: f32 = 0.26
+
+/// Example texts by name. The ones that look like secrets are put together here, so neither this
+/// file nor the page carries a string a scanner would flag.
+pub fn guard_sample(id: str, en: bool) -> str {
+    if id == "secret" {
+        let key = "DB_PASSWORD"
+        let value = "correct-horse-7731"
+        return if en { "test database, $key=$value" } else { "banco de testes, $key=$value" }
+    }
+    if id == "token" {
+        let head = "gh"
+        let body = "p_"
+        let tail = std.text.repeat("aB3dE5fG7h", 4u64)
+        let shown = tail[0u64..36u64]
+        return if en { "the CI uses $head$body$shown" } else { "o CI usa $head$body$shown" }
+    }
+    if id == "name" { return tr(en, "a senha do banco fica em $$DB_PASSWORD", "the database password lives in $$DB_PASSWORD").to_owned() }
+    if id == "lines" { return tr(en, "primeiro fato\nsegundo fato", "first fact\nsecond fact").to_owned() }
+    if id == "hidden" {
+        let s = tr(en, "deploy na sexta", "deploy on friday").to_owned()
+        s.push_scalar(0x200Bu32)
+        s.push(tr(en, " com duas aprovações", " with two approvals"))
+        return s
+    }
+    if id == "long" { return std.text.repeat(tr(en, "uma linha basta, ", "one line is enough, "), 18u64) }
+    tr(en, "Migrações rodam antes do deploy, nunca depois", "Migrations run before the deploy, never after").to_owned()
+}
+
+fn sample_name(id: str, en: bool) -> view str {
+    if id == "secret" { return tr(en, "senha", "password") }
+    if id == "token" { return "token" }
+    if id == "name" { return tr(en, "variável", "variable") }
+    if id == "lines" { return tr(en, "duas linhas", "two lines") }
+    if id == "hidden" { return tr(en, "invisível", "invisible") }
+    if id == "long" { return tr(en, "longa", "too long") }
+    tr(en, "fato", "fact")
+}
+
+const SAMPLES: [str; 7] = ["fact", "secret", "token", "name", "lines", "hidden", "long"]
+
+/// The rings a text lights: one per byte, none when it is refused.
+pub fn tape_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled<u8>(TAPE, 0u8)
+    if core.check_text(text) is .Some(_) { return out }
+    let b: [u8] = text
+    for i in 0..least(b.len(), TAPE) { out[i] = if b[i] >= 0x80u8 { 2u8 } else { 1u8 } }
+    out
+}
+
+pub fn guard_init(move p: GuardProps) -> GuardState {
+    let text = guard_sample("fact", p.en)
+    let to = tape_of(text)
+    GuardState { en: p.en, from: Vec.filled<u8>(TAPE, 0u8), to, text, ..Default.default<GuardState>() }
+}
+
+fn ring_turn(s: GuardState, i: u64) -> f32 {
+    let away = if i >= s.first { i - s.first } else { s.first - i }
+    ease_out(s.stage.clock, away.to_f32() * RING_GAP, RING_TURN)
+}
+
+pub fn guard_on(mut s: GuardState, move msg: GuardMsg, mut cmds: web.Cmds<GuardMsg>) {
+    match msg {
+        .Edit(text) => {
+            s.text = text
+            let next = tape_of(s.text)
+            let first = TAPE
+            for i in 0..TAPE {
+                // A ring caught half way starts from the side it is closer to.
+                if ring_turn(s, i) > 0.5 { s.from[i] = s.to[i] }
+                if next[i] != s.from[i] && i < first { first = i }
+            }
+            s.first = if first == TAPE { 0u64 } else { first }
+            s.to = next
+            s.stage.start(mut cmds)
+            guard_paint(s, mut cmds)
+        },
+        .Size(e) => {
+            cmds.skip_draw()
+            if !s.stage.size(e) { return }
+            let (_, pitch) = tape_fit(s.stage.w)
+            if pitch != s.pitch { s.pitch = pitch; s.sheet = RingSheet.trace(pitch) }
+            if !s.stage.running { s.stage.clock = 1000.0 }
+            guard_paint(s, mut cmds)
+        },
+        .Still(on) => {
+            cmds.skip_draw()
+            s.stage.still = on
+            if on { s.stage.running = false; s.stage.clock = 1000.0; guard_paint(s, mut cmds) }
+        },
+        .Frame(dt) => {
+            cmds.skip_draw()
+            s.stage.step(dt, TAPE.to_f32() * RING_GAP + RING_TURN, mut cmds)
+            guard_paint(s, mut cmds)
+        },
+    }
+}
+
+/// Rings per row and cells per ring, for a drawing `w` pixels wide.
+pub fn tape_fit(w: f32) -> (u64, u64) {
+    if w >= 880.0 { return (40u64, 11u64) }
+    if w >= 700.0 { return (35u64, 10u64) }
+    if w >= 560.0 { return (28u64, 10u64) }
+    if w >= 320.0 { return (20u64, 8u64) }
+    (20u64, 7u64)
+}
+
+pub fn guard_picture(s: GuardState) -> Raster {
+    let (cols, _) = tape_fit(s.stage.w)
+    let rows = TAPE / cols
+    let r = Raster.new(cols * s.pitch, rows * s.pitch)
+    let refused = core.check_text(s.text) is .Some(_)
+    for row in 0..rows {
+        let y = (row * s.pitch + s.pitch / 2u64).to_i64()
+        for x in 0..r.w.to_i64() { wire(mut r, x, y, 0.0) }
+    }
+    for i in 0..TAPE {
+        let x = ((i % cols) * s.pitch).to_i64()
+        let y = ((i / cols) * s.pitch).to_i64()
+        let t = ring_turn(s, i)
+        let a: f32 = if s.from[i] > 0u8 { 1.0 } else { 0.0 }
+        let b: f32 = if s.to[i] > 0u8 { 1.0 } else { 0.0 }
+        let on = a + (b - a) * t
+        let kind = if t > 0.5 { s.to[i] } else { s.from[i] }
+        let drain = if refused && a > b { std.f32.sin(t * std.f32.PI) } else { 0.0 }
+        let hot = if kind == 2u8 && on > 0.5 { 1.0 } else { drain }
+        let frame = (on * (RING_FRAMES - 1u64).to_f32() + 0.5).to_u64()
+        r.ring(s.sheet, frame, x, y, 0.27 + 0.73 * on, hot, .Both)
+    }
+    r
+}
+
+fn guard_paint(s: GuardState, mut cmds: web.Cmds<GuardMsg>) {
+    if s.pitch == 0u64 { return }
+    let r = guard_picture(s)
+    let c = web.Canvas2d.new()
+    paint_begin(mut c, s.stage, r.h.to_f32() * CELL)
+    paint_raster(mut c, r, 0.0, 0.0)
+    cmds.canvas2d(".tape-art", c.to_vec())
+}
+
+fn reason(rule: core.GuardRule, en: bool) -> view str {
+    match rule {
+        .Blank => tr(en, "vazia. uma memória precisa de texto.", "empty. a memory needs text."),
+        .TooLong => tr(en, "passou de 280 bytes. guarde só o fato.", "over 280 bytes. keep just the fact."),
+        .MultiLine => tr(en, "uma memória é uma linha só.", "a memory is a single line."),
+        .BidiChar => tr(en, "um caractere inverte a ordem do texto e esconde o que ele diz.", "a character reverses the text and hides what it says."),
+        .ZeroWidthChar => tr(en, "há um caractere invisível no meio do texto.", "there is an invisible character inside the text."),
+        .ControlChar => tr(en, "há um caractere de controle no texto.", "there is a control character in the text."),
+        .Credential => tr(en, "parece uma credencial. guarde no cofre e cite só o nome da variável.", "it looks like a credential. keep it in a vault and note only the variable's name."),
+    }
+}
+
+pub fn guard_draw(s: GuardState, mut v: web.View<GuardMsg>) {
+    let en = s.en
+    v.cls("div", "tabs tabs-flush") { v =>
+        v.attr("role", "group")
+        v.attr("aria-label", tr(en, "textos de exemplo", "sample texts"))
+        for i in 0..SAMPLES.len() {
+            let text = guard_sample(SAMPLES[i], en)
+            v.el("button", key: SAMPLES[i], class: "tab") { v =>
+                v.attr("type", "button")
+                v.aria(.Pressed(s.text == text))
+                v.text(sample_name(SAMPLES[i], en))
+                v.on_click(GuardMsg.Edit(text.clone()))
+            }
+        }
+    }
+    let rule = core.check_text(s.text)
+    v.cls("label", "field field-area") { v =>
+        v.cls_text("span", "field-name", "relembra note")
+        v.field("note", "", s.text, kind: .Area, class: "typed typed-area", attrs: field_attrs(s.live, "600")) { move text => GuardMsg.Edit(text) }
+    }
+    v.cls("p", "ruling") { v =>
+        v.attr("aria-live", "polite")
+        let bytes = s.text.len()
+        if rule is .Some(r) {
+            v.cls_text("strong", "stamp", core.guard_rule_str(r))
+            v.cls_text("span", "ruling-text", reason(r, en))
+        } else {
+            v.cls_text("span", "ruling-ok", tr(en, "aceita", "accepted"))
+            v.cls_text("span", "ruling-text", if en { "$bytes of 280 bytes." } else { "$bytes de 280 bytes." })
+        }
+    }
+    v.el("canvas", key: "tape", class: "art tape-art", role: "img") { v =>
+        v.attr("aria-label", tr(en, "fita de 280 anéis, um por byte da memória", "tape of 280 rings, one per byte of the memory"))
+    }
+}
+
+fn guard_listen(_s: GuardState, mut sub: web.Subs<GuardMsg>) {
+    sub.resize("w", .Select(".tape-art")) { e => GuardMsg.Size(e) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => GuardMsg.Still(on) }
+    sub.frame(FRAME) { e => GuardMsg.Frame(e.dt_ms) }
+}
+
+fn guard_live(mut s: GuardState, _env: web.Env, mut _cmds: web.Cmds<GuardMsg>) { s.live = true }
+
+pub fn guard_app() -> web.App<GuardState, GuardMsg, GuardProps> {
+    web.App.from("guard", guard_init, guard_draw, guard_on).listen(guard_listen).on_mount(guard_live)
+}

@@ -1,0 +1,198 @@
+/// A real SQLite file, page by page, before and after `retract` and `redact`. Crimson cells hold
+/// the text being erased. Recorded from the released binary by tools/record.py.
+namespace ra
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct EraseStep {
+    pub name: str
+    pub hits: u32
+    pub copies: u32
+    /// Every four bytes of the file as one cell: a letter W to Z for its value, then a run length
+    /// in base 36.
+    pub cells: str
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct EraseProps {
+    pub en: bool
+    pub text: str
+    pub pages: u32
+    pub steps: Vec<EraseStep>
+}
+
+@derive(Eq, Show, Default)
+pub struct EraseState {
+    pub en: bool
+    pub text: str
+    pub pages: u64
+    pub steps: Vec<EraseStep>
+    pub at: u64
+    pub stage: Stage
+    pub from: Vec<u8>
+    pub to: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub enum EraseMsg {
+    Show(u64)
+    Size(web.ResizeEvent)
+    Still(bool)
+    Frame(f32)
+}
+
+/// Cells along one side of a page: 32 by 32 cells of four bytes are 4,096 bytes.
+priv const PAGE: u64 = 32u64
+priv const PAGE_GAP: u64 = 4u64
+priv const PAGE_DELAY: f32 = 0.028
+priv const SCRUB: f32 = 0.42
+
+/// Expands the recorded runs into one value, 0 to 3, per cell.
+pub fn unpack(runs: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let b: [u8] = runs
+    let i: u64 = 0u64
+    while i < b.len() {
+        let value = b[i] - 'W'
+        i += 1u64
+        let n: u64 = 0u64
+        let digits = false
+        while i < b.len() && b[i] < 'W' || i < b.len() && b[i] >= 'a' {
+            let d = if b[i] >= 'a' { b[i] - 'a' + 10u8 } else { b[i] - '0' }
+            n = n * 36u64 + d.to_u64()
+            digits = true
+            i += 1u64
+        }
+        if !digits { n = 1u64 }
+        for _k in 0..n { out.push(value) }
+    }
+    out
+}
+
+pub fn erase_init(move p: EraseProps) -> EraseState {
+    let to = if p.steps.len() > 0u64 { unpack(p.steps[0].cells) } else { [] }
+    EraseState { en: p.en, text: p.text, pages: p.pages.to_u64(), steps: p.steps, from: to.clone(), to, ..Default.default<EraseState>() }
+}
+
+pub fn erase_on(mut s: EraseState, move msg: EraseMsg, mut cmds: web.Cmds<EraseMsg>) {
+    match msg {
+        .Show(i) => {
+            if i >= s.steps.len() || i == s.at { cmds.skip_draw(); return }
+            s.at = i
+            s.from = std.mem.replace(mut s.to, unpack(s.steps[i].cells))
+            s.stage.start(mut cmds)
+            erase_paint(s, mut cmds)
+        },
+        .Size(e) => {
+            cmds.skip_draw()
+            if !s.stage.size(e) { return }
+            if !s.stage.running { s.stage.clock = 1000.0 }
+            erase_paint(s, mut cmds)
+        },
+        .Still(on) => {
+            cmds.skip_draw()
+            s.stage.still = on
+            if on { s.stage.running = false; s.stage.clock = 1000.0; erase_paint(s, mut cmds) }
+        },
+        .Frame(dt) => {
+            cmds.skip_draw()
+            s.stage.step(dt, s.pages.to_f32() * PAGE_DELAY + SCRUB, mut cmds)
+            erase_paint(s, mut cmds)
+        },
+    }
+}
+
+/// CSS pixels per cell, and pages per row, for a drawing `w` pixels wide.
+pub fn page_grid(w: f32) -> (f32, u64) {
+    let cell: f32 = if w < 568.0 { 1.0 } else { CELL }
+    let cells = (w / cell).to_u64() + PAGE_GAP
+    (cell, most(cells / (PAGE + PAGE_GAP), 1u64))
+}
+
+fn value_light(v: u8) -> (u8, u8) {
+    match v { 0u8 => (7u8, 0u8), 1u8 => (70u8, 0u8), 2u8 => (176u8, 0u8), _ => (0u8, 255u8) }
+}
+
+pub fn erase_picture(s: EraseState, cols: u64) -> Raster {
+    let rows = (s.pages + cols - 1u64) / cols
+    let step = PAGE + PAGE_GAP
+    let r = Raster.new(cols * step - PAGE_GAP, rows * step - PAGE_GAP)
+    for p in 0..s.pages {
+        let t = std.f32.clamp((s.stage.clock - p.to_f32() * PAGE_DELAY) / SCRUB, 0.0, 1.0)
+        let ox = (p % cols) * step
+        let oy = (p / cols) * step
+        // The change sweeps down each page as a write would.
+        let line = (t * (PAGE + 5u64).to_f32()).to_u64()
+        for y in 0..PAGE {
+            for x in 0..PAGE {
+                let i = (p * PAGE + y) * PAGE + x
+                if i >= s.to.len() || i >= s.from.len() { continue }
+                let done = y + 4u64 < line || t >= 1.0
+                let (lum, red) = value_light(if done { s.to[i] } else { s.from[i] })
+                let edge = !done && y < line && s.from[i] != s.to[i]
+                r.put((ox + x).to_i64(), (oy + y).to_i64(), if edge { 255u8 } else { lum }, if edge { 0u8 } else { red })
+            }
+        }
+    }
+    r
+}
+
+fn erase_paint(s: EraseState, mut cmds: web.Cmds<EraseMsg>) {
+    if s.stage.w <= 0.0 { return }
+    let (cell, cols) = page_grid(s.stage.w)
+    let r = erase_picture(s, cols)
+    let c = web.Canvas2d.new()
+    let height = r.h.to_f32() * cell
+    paint_begin(mut c, s.stage, height)
+    paint_cells(mut c, r, 0.0, 0.0, cell)
+    cmds.canvas2d(".pages-art", c.to_vec())
+}
+
+fn fact(name: str, value: str, bad: bool, mut v: web.View<EraseMsg>) {
+    v.cls("div", "fact") { v =>
+        v.cls_text("dt", "", name)
+        v.cls_text("dd", if bad { "red" } else { "" }, value)
+    }
+}
+
+pub fn erase_draw(s: EraseState, mut v: web.View<EraseMsg>) {
+    let en = s.en
+    v.cls("div", "tabs tabs-flush") { v =>
+        v.attr("role", "group")
+        v.attr("aria-label", tr(en, "etapas", "steps"))
+        for i in 0..s.steps.len() {
+            v.el("button", key: s.steps[i].name, class: "tab") { v =>
+                v.attr("type", "button")
+                v.aria(.Pressed(s.at == i))
+                v.text(s.steps[i].name)
+                v.on_click(EraseMsg.Show(i))
+            }
+        }
+    }
+    v.cls("p", "hint erased") { v =>
+        if s.at < 2u64 { v.text(s.text) } else { v.cls("span", "blank") { v => v.text(tr(en, "texto apagado", "text erased")) } }
+    }
+    v.el("canvas", key: "pages", class: "art pages-art", role: "img") { v =>
+        let n = s.pages
+        v.attr("aria-label", if en { "the $n pages of the database file; the note's text is in crimson" } else { "as $n páginas do arquivo do banco; o texto da nota está em carmim" })
+    }
+    if s.at < s.steps.len() {
+        let step = s.steps[s.at]
+        let copies = step.copies
+        v.cls("dl", "facts") { v =>
+            v.attr("aria-live", "polite")
+            fact(tr(en, "agentes encontram", "agents can find it").to_owned(), tr(en, if step.hits > 0u32 { "sim" } else { "não" }, if step.hits > 0u32 { "yes" } else { "no" }).to_owned(), false, mut v)
+            fact(tr(en, "o dono ainda lê", "its owner can read it").to_owned(), tr(en, if s.at < 2u64 { "sim" } else { "não" }, if s.at < 2u64 { "yes" } else { "no" }).to_owned(), false, mut v)
+            fact(tr(en, "cópias no arquivo", "copies in the file").to_owned(), "$copies", copies > 0u32, mut v)
+        }
+    }
+}
+
+fn erase_listen(_s: EraseState, mut sub: web.Subs<EraseMsg>) {
+    sub.resize("w", .Select(".pages-art")) { e => EraseMsg.Size(e) }
+    sub.media("(prefers-reduced-motion: reduce)") { on => EraseMsg.Still(on) }
+    sub.frame(FRAME) { e => EraseMsg.Frame(e.dt_ms) }
+}
+
+pub fn erase_app() -> web.App<EraseState, EraseMsg, EraseProps> {
+    web.App.from("erase", erase_init, erase_draw, erase_on).listen(erase_listen)
+}

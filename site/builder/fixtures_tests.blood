@@ -1,0 +1,71 @@
+/// The exhibits against what the released v0.5.0 binary answered (see tools/record.py).
+namespace site
+
+fn check_lang(name: str, l: SearchLang) needs { std.test.Asserts } {
+    for i in 0..l.searches.len() {
+        let want = l.searches[i]
+        let got = ra.rank(l.memories, want.query)
+        std.test.assert_eq("$name `${want.query}`: matches", got.len(), want.hits.len())
+        for k in 0..got.len() {
+            std.test.assert_eq("$name `${want.query}`: place $k", got[k].memory, want.hits[k].memory)
+            let off = std.f64.abs(got[k].score - want.hits[k].score)
+            if off > 0.000000001f64 { std.test.fail_msg("$name `${want.query}`: score off by $off") }
+        }
+    }
+}
+
+test "search ranks and scores like the recorded binary, in both languages" {
+    provide { std.sys.Host } {
+        let f = read_json<SearchFile>("data/search.json")?
+        assert f.pt.searches.len() + f.en.searches.len() == 30u64
+        check_lang("pt", f.pt)
+        check_lang("en", f.en)
+    }
+}
+
+test "the handoff slot answers a recorded random walk step by step" {
+    provide { std.sys.Host } {
+        let f = read_json<HandoffFile>("data/handoff.json")?
+        let slot = Default.default<ra.Slot>()
+        let conflicts: u64 = 0u64
+        for i in 0..f.steps.len() {
+            let w = f.steps[i]
+            let verb = if w.op == "save" { ra.Verb.Save } else if w.op == "resume" { ra.Verb.Resume } else if w.op == "take" { ra.Verb.Take } else { ra.Verb.Done }
+            let agent: u8 = if w.bot == "a" { 0u8 } else { 1u8 }
+            let got = slot.run(verb, agent, w.rev, w.text)
+            let want = if !w.ok { if w.code == "op-conflict" { ra.Answer.Conflict } else { ra.Answer.NotFound } }
+                else if w.state == "open" { ra.Answer.Open(w.newRev) }
+                else if w.state == "claimed" { ra.Answer.Claimed(w.newRev) }
+                else { ra.Answer.Finished }
+            std.test.assert_eq("step $i ${w.op} --rev ${w.rev}", got, want)
+            if want is .Open(_) | .Claimed(_) { std.test.assert_eq("step $i text", slot.text, w.saved) }
+            if want is .Conflict { conflicts += 1u64 }
+        }
+        assert conflicts > 20u64
+    }
+}
+
+test "the erased text is in the recorded file after note and retract, and gone after redact" {
+    provide { std.sys.Host } {
+        let f = read_json<ErasureFile>("data/erasure.json")?
+        assert f.states.len() == 3u64
+        for i in 0..3u64 {
+            let cells = ra.unpack(f.states[i].cells)
+            std.test.assert_eq("cells of ${f.states[i].name}", cells.len(), f.states[i].pages.to_u64() * 1024u64)
+            let marked: u64 = 0u64
+            for k in 0..cells.len() { if cells[k] == 3u8 { marked += 1u64 } }
+            assert (marked > 0u64) == (i < 2u64)
+            assert (f.states[i].copies > 0u32) == (i < 2u64)
+        }
+    }
+}
+
+// blood-web prefixes the addresses in the pages with BASE_PATH, but not those in a stylesheet.
+test "stylesheets ask for files by relative address, so the site can live in a folder" {
+    provide { std.sys.Host } {
+        for path in ["css/base.css", "css/exhibits.css"] {
+            let css = std.sys.Fs.read_text(path)?
+            if css.contains("url(\"/") || css.contains("url(/") || css.contains("url('/") { std.test.fail_msg("$path has an address from the root") }
+        }
+    }
+}
