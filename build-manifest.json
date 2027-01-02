@@ -15,7 +15,7 @@
     "blood-boot.js": "/relembra-blood/assets/blood-boot.5adf3cdc3b94.js"
   },
   "pages": [
-    {"route":"/","file":"index.html","tier":2,"html_bytes":52022,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7},
-    {"route":"/en","file":"en/index.html","tier":2,"html_bytes":51157,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7}
+    {"route":"/","file":"index.html","tier":2,"html_bytes":52036,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7},
+    {"route":"/en","file":"en/index.html","tier":2,"html_bytes":51164,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7}
   ]
 }
