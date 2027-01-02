@@ -82,6 +82,41 @@ which process goes first for 60 cold or 300 warm pairs. Wake and dense
 search improved in both runs. Selective MCP find was slower in the repeat.
 The PostgreSQL write benefit increased with the number of distinct terms.
 
+### Integrated 3-way comparison (`site/data/bench.json`)
+
+Blood `0.6.1` (`6861f91f`, 779,237 B), TypeScript `1.0.0-beta.24` (`3e66cf7b`,
+40,876,930 B) and the benchmark-only Rust build (`e92e0062`, 719,136 B) ran
+interleaved via [site/tools/bench.mjs](../site/tools/bench.mjs) on the 18-core
+Apple M5 Pro (64 GiB, macOS 27.4) with 60 cold starts and 300 warm MCP calls
+per workload. One-minute load stayed between 6.71 and 7.10. Search, wake and
+final store checks matched before and after timing.
+
+| Workload (unit) | Blood `0.6.1` median / p95 | TS `1.0.0-beta.24` median / p95 | Rust `0.1.0` median / p95 |
+| --- | ---: | ---: | ---: |
+| `start` (ms) | 1.677 / 1.986 | 10.381 / 11.638 | 1.632 / 1.980 |
+| `wake-1000` (ms) | 4.321 / 4.827 | 14.348 / 15.778 | 3.428 / 4.041 |
+| `find-1000` (ms) | 3.472 / 3.885 | 13.853 / 15.156 | 3.297 / 3.788 |
+| `note-1000` (ms) | 5.614 / 7.158 | 16.132 / 18.182 | 5.769 / 6.704 |
+| `rss-find-1000` (MB) | 3.097 / 3.113 | 30.999 / 31.015 | 2.933 / 2.966 |
+| `mcp-start-1000` (ms) | 3.274 / 4.416 | 12.682 / 14.658 | 3.184 / 4.150 |
+| `mcp-find-1000` (ms) | 0.107 / 0.132 | 0.084 / 0.112 | 0.063 / 0.078 |
+| `mcp-note-1000` (ms) | 0.216 / 0.923 | 0.239 / 1.027 | 0.162 / 0.910 |
+| `rss-mcp-1000` (MB) | 5.095 / 5.095 | 45.515 / 45.515 | 4.817 / 4.817 |
+| `wake-20000` (ms) | 8.598 / 9.681 | 18.010 / 20.858 | 7.613 / 8.710 |
+| `find-20000` (ms) | 3.694 / 4.218 | 13.820 / 14.778 | 3.449 / 3.953 |
+| `note-20000` (ms) | 5.851 / 8.492 | 15.666 / 20.716 | 5.735 / 7.613 |
+| `rss-find-20000` (MB) | 3.555 / 3.572 | 31.441 / 31.457 | 3.359 / 3.375 |
+| `mcp-start-20000` (ms) | 3.313 / 4.210 | 12.657 / 14.206 | 3.164 / 3.971 |
+| `mcp-find-20000` (ms) | 0.183 / 0.379 | 0.151 / 0.344 | 0.105 / 0.216 |
+| `mcp-note-20000` (ms) | 0.293 / 1.175 | 0.311 / 1.203 | 0.203 / 1.483 |
+| `rss-mcp-20000` (MB) | 5.800 / 5.800 | 46.186 / 46.186 | 5.292 / 5.292 |
+
+The Rust benchmark build (`site/tools/rust`) covers only the measured subset.
+Its changes cut 20K wake SQLite VM steps from 940,023 to 260,008 (warm CPU
+cycles from 31.76M to 12.20M), warm MCP `find` BSD syscalls from 24 to 6, and
+memory insert VM steps from 63 to 53 while preserving full tombstone rechecks
+on repeated MCP reads (`repeated_exposure_rechecks_every_tombstone`).
+
 ### Reproduce the comparison
 
 Run from a clean checkout with the reference and the two versions of Blood

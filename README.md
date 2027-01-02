@@ -38,8 +38,8 @@ the integration snippets. Keep private backups of important stores.
 
 ## Use from Node or Bun
 
-The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23)
-exposes `relembra/blood` in 1.0.0-beta.23. Supply an absolute path to the verified
+The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.24)
+exposes `relembra/blood` (tested against `1.0.0-beta.24`). Supply an absolute path to the verified
 0.6.1 executable. The package does not install or locate a binary for you.
 
 ```ts

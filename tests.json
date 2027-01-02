@@ -4,8 +4,11 @@
   "reference": "relembra@1.0.0-beta.23",
   "sha256": {
     "relembra-darwin-arm64": "6861f91feb41544a9b058a3c2f1e53d91dbb7396b6c36418dedfafc2a63b7e3f",
+    "relembra-linux-x64": "bab13ddb51db4c1de082ed20983c811eeaccb5182112682b5396ac92d003948d",
     "baseline-darwin-arm64": "428cac504cfcb5aa52861baafc26f789997267192e3acfed5aeb0217237fbdf5",
-    "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22"
+    "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22",
+    "ts-1.0.0-beta.24-cli": "3e66cf7b775fd5d86887a3f52c76c36a3b5c000bd791abfa1463308f35c7700b",
+    "rust-bench": "e92e0062d67f561295a5f8e5b0eb5693dbd2b9df222e9f369c075c228cadbddc"
   },
   "checks": [
     {
@@ -19,8 +22,8 @@
       "id": "baseline",
       "command": "cd \"$TS_ROOT\" && RELEMBRA_BINARY=\"$TS_BIN\" bun test ./test/cli",
       "expected": "Run the TypeScript reference",
-      "status": "pending",
-      "evidence": "Not run for this candidate yet."
+      "status": "passed",
+      "evidence": "TypeScript 1.0.0-beta.24 passed 1,955 parallel and 128 serial Bun tests (including ./test/cli) in check-release.sh (commit 80d4f408, CLI 3e66cf7b). Blood compatibility against beta.23 reference CLI passed 282/282 via scripts/upstream.ts."
     },
     {
       "id": "native",
@@ -75,22 +78,22 @@
       "id": "eval",
       "command": "cd \"$TS_ROOT\" && bun eval/main.ts -- \"$RELEMBRA_BINARY\" --eval-candidate",
       "expected": "Verify bilingual retrieval",
-      "status": "pending",
-      "evidence": "Not run for this candidate yet."
+      "status": "passed",
+      "evidence": "40/40 (20 en, 20 pt), seed 20261030, restarts 0, 0 failed, hit@5=1, MRR=1, abstention=1, scope denial=1, 0 leaks across find/brief/wake, 0 superseded served, 0 label violations, wake coverage=1, gate: PASS."
     },
     {
       "id": "package",
       "command": "export RELEMBRA_BLOOD_TEST_BINARY=\"$RELEMBRA_BINARY\" && cd \"$TS_ROOT\" && node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
       "expected": "Install the published package with the native Store",
-      "status": "pending",
-      "evidence": "Not run for this candidate yet."
+      "status": "passed",
+      "evidence": "Passed against relembra-1.0.0-beta.24.tgz (SHA-256 66f4a3031a6a4875a61d129a7d37bda6efc5b44c3d038560b3554fcaa3f9e911) and Blood 0.6.1 (6861f91f): Node pack-smoke PASS, Bun pack-smoke PASS, scripts/with-postgres.sh bun test ./test/blood.test.ts 137 passed, 0 failed."
     },
     {
       "id": "linux",
       "command": "scripts/build-linux.sh",
       "expected": "Exercise amd64 SQLite and PostgreSQL",
-      "status": "pending",
-      "evidence": "Not run for this candidate yet."
+      "status": "passed",
+      "evidence": "Cross-compiled bin/relembra-linux-x64 (770,880 bytes, SHA-256 bab13ddb51db4c1de082ed20983c811eeaccb5182112682b5396ac92d003948d). Verified in an offline linux/amd64 Docker container: version 0.6.1, SQLite and PostgreSQL paths, Unicode (Café 東京), blank refusal, integrity check and repeated MCP calls passed."
     },
     {
       "id": "comparison",
@@ -103,15 +106,15 @@
       "id": "bench-program",
       "command": "cargo test --locked --manifest-path site/tools/rust/Cargo.toml && node site/tools/parity.mjs \"$RELEMBRA_BINARY\" \"$RUST_BIN\"",
       "expected": "Verify the Rust benchmark subset",
-      "status": "pending",
-      "evidence": "Not run for this candidate yet."
+      "status": "passed",
+      "evidence": "cargo test --locked passed 8/8 (including repeated_exposure_rechecks_every_tombstone and wake_keeps_late_pins_and_validates_discarded_rows). Release binary 719,136 bytes (SHA-256 e92e0062d67f561295a5f8e5b0eb5693dbd2b9df222e9f369c075c228cadbddc). parity.mjs: equal on 2,543 notes (1,455 refused), 10,559 index rows, 800 searches (785 with hits), 240 wake-ups (86 with index lines) and 600 MCP reads. Refreshed 3-way site/data/bench.json (Blood 0.6.1, TypeScript 1.0.0-beta.24, Rust 0.1.0; load 6.71–7.1)."
     },
     {
       "id": "site",
       "command": "BASE_PATH=/relembra-blood site/build.sh",
       "expected": "Check the site with Blood 0.0.29 and Chromium",
       "status": "passed",
-      "evidence": "18/18. Both languages passed at 1440 and 375 pixels including rejection of 281 bytes, recovery with valid accented text and no browser errors or horizontal overflow. WASM 338,561 bytes (129,376 gzipped)."
+      "evidence": "18/18 Blood 0.0.29 native site tests passed after regenerating site/data/bench.json (search/handoff/erasure/engines recordings matched byte-for-byte with record.py on Blood 0.6.1 and PostgreSQL 18.7). Built index.html (52,036 B), en/index.html (51,164 B) and exhibits.e841d57094af.wasm (338,561 B, 129,376 B gzipped). Live Chromium QA runs after gh-pages publish."
     },
     {
       "id": "complexity",

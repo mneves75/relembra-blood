@@ -10,6 +10,11 @@
   statement. SQLite binds scope and position once per document.
 - Search the sorted stop-word list and copy runs of plain UTF-8 when
   rendering JSON. Keep SQLite 6, PostgreSQL 4, CLI, JSONL and MCP contracts.
+- Optimize the benchmark-only Rust program (`site/tools/rust`): borrow SQLite
+  wake columns instead of repeating SQL metadata expressions, suppress
+  redundant stem joins on full exact matches, check warm MCP exposures in one
+  read transaction while rechecking every tombstone, insert notes via rowid,
+  and refresh `site/data/bench.json` against TypeScript `1.0.0-beta.24`.
 
 ## 0.6.0 — 2027-01-02
 
