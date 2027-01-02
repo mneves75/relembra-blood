@@ -71,6 +71,20 @@ try {
   // Exercise the bounded scan with an older pinned row and a changed sequence.
   json(ts, ["supersede", first, "updated row outside the recent window"]);
   for (const budget of [80, 180, 320]) compare("wake", "--budget", String(budget));
+  // An untrusted window forces a full read, unless older trusted pins
+  // already fill the budget. Only a full read sees this unsafe timestamp.
+  const wakeDb = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
+  const wake = () => compareMcp([{ name: "wake", arguments: { budget: 80 } }])[0].result;
+  try {
+    wakeDb.run("UPDATE memories SET noted_at=9007199254740992 WHERE text='dense row 0'");
+    wakeDb.run("UPDATE memories SET provenance=json_set(provenance,'$.trust','untrusted') WHERE scope=?", [env.RELEMBRA_SCOPE]);
+    assert.equal(wake().content[0].text, "refused: invalid-argument");
+    wakeDb.run(`UPDATE memories SET pinned=1, provenance=json_set(provenance,'$.trust','agent')
+      WHERE text IN ('dense row 1','dense row 2','dense row 3','dense row 4','dense row 5')`);
+    assert.ok(wake().content[0].text.startsWith("<wake>"));
+  } finally {
+    wakeDb.close();
+  }
   // An overflow ends rendering, but a bad revision in a later hit or a
   // covering summary must still fail the entire brief.
   env.RELEMBRA_SCOPE = "metadata";
@@ -102,6 +116,12 @@ try {
   // The summary covers a hit that is now outside the ranked prefix.
   bad(summary);
   for (const reply of ranked("aggregate")) assert.equal(reply.error.data.code, "internal");
+  // The renderer checks metadata before rejecting an undersized frame.
+  for (const reply of compareMcp([
+    { name: "brief", arguments: { topic: "orion", budget: 1 } },
+    { name: "find", arguments: { query: "aggregate", budget: 1 } },
+    { name: "wake", arguments: { budget: 1 } },
+  ])) assert.equal(reply.error.data.code, "internal");
   const other = json(ts, ["note", "jupiter"]).memory.id;
   const unrelated = json(ts, ["summarize", "independent", "--of", other + "@1"]).memory.id;
   bad("", unrelated);

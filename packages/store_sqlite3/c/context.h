@@ -40,13 +40,19 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
 #define CTX_REV_OVERFLOW CTX_OVERFLOW("m.revision_number") " OR " CTX_OVERFLOW("m.revised_at")
 #define CTX_ROW_OVERFLOW CTX_OVERFLOW("m.seq") " OR " CTX_OVERFLOW("m.noted_at")
 #define CTX_SQLITE_BYTES "length(CAST(m.id AS BLOB))"
-/* seq and noted_at are not render metadata. SQLite only converts them for
-   rows fetched by wakeCandidates, or on a full read after bad metadata. */
+/* An older unsafe row is read on fallback if metadata is invalid or
+   trusted pins and recent uncovered notes cannot fill the frame. Count
+   older pins and sequence ties too, even when the recent window is full. */
+#define CTX_WAKE_INSUFFICIENT \
+    "NOT EXISTS (SELECT 1 FROM memories w WHERE w.scope=?1 AND w.status='live' AND " \
+    CTX_SQLITE_TIER("w") ">0 AND (w.pinned OR (w.seq >= (SELECT min(seq) FROM recent) " \
+    "AND w.sources IS NULL AND w.id NOT IN (SELECT id FROM covered))) LIMIT 1 OFFSET (?2-1))"
 #define CTX_WAKE_OVERFLOW CTX_REV_OVERFLOW " OR ((" CTX_ROW_OVERFLOW ") AND (" \
     "m.pinned OR m.sources IS NOT NULL OR m.position >= (SELECT min(position) FROM recent) " \
     "OR m.seq >= (SELECT min(seq) FROM recent) OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
     "WHERE sm.scope=?1 AND sm.status='live' AND json_extract(j.value,'$.memoryId')=m.id) " \
-    "OR EXISTS (SELECT 1 FROM memories m WHERE m.scope=?1 AND m.status='live' AND (" CTX_INVALID(CTX_SQLITE_BYTES) "))))"
+    "OR EXISTS (SELECT 1 FROM memories m WHERE m.scope=?1 AND m.status='live' AND (" CTX_INVALID(CTX_SQLITE_BYTES) ")) " \
+    "OR " CTX_WAKE_INSUFFICIENT "))"
 #define CTX_WAKE(tier_of, bytes, id_order, overflow, extra) \
     ", recent AS (SELECT m.id,m.position,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
     "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
@@ -82,10 +88,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     rb_sb_init(xml);
     if (pinned_json) { rb_sb_init(pinned_json); rb_sb_putc(pinned_json, '['); }
     const int64_t frame = sizeof("<wake>\n</wake>") - 1;
-    if (budget_bytes < frame) {
-        if (pinned_json) rb_sb_putc(pinned_json, ']');
-        return pinned_json && pinned_json->oom ? RB_ERR_IO : RB_OK;
-    }
+    /* The reference validates candidates before deciding if the frame fits. */
+    const int64_t room = budget_bytes > frame ? budget_bytes - frame : 0;
     RbStmt *s = NULL;
     const char *sql = db->pg
         ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID, "false", "false")
@@ -93,8 +97,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */
-    rb_bind_int(s, 2, (budget_bytes - frame) / 16 + 1);
-    size_t end = (size_t)budget_bytes - strlen("</wake>");
+    rb_bind_int(s, 2, room / 16 + 1);
+    size_t end = strlen("<wake>\n") + (size_t)room;
     int index_only = 0, rc = RB_OK;
     rb_sb_puts(xml, "<wake>\n");
     while (rb_step(s) == SQLITE_ROW) {
@@ -125,6 +129,7 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     rb_sb_puts(xml, "</wake>");
     if (pinned_json) rb_sb_putc(pinned_json, ']');
     if (xml->oom || (pinned_json && pinned_json->oom)) return RB_ERR_IO;
+    if (rc == RB_OK && budget_bytes < frame) rc = RB_ERR_BUDGET;
     return db->error ? db->error : rc;
 }
 
@@ -217,14 +222,14 @@ int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, i
     const char *open = is_find ? "<find>\n" : "<brief>\n";
     const char *close = is_find ? "</find>" : "</brief>";
     int64_t frame = (int64_t)(strlen(open) + strlen(close));
-    if (budget < frame) return RB_ERR_BUDGET;
+    const int64_t room = budget > frame ? budget - frame : 0;
     /* 87 bytes is the minimum full memory line including its newline. */
-    if (!is_find) limit = (budget - frame) / 87 + 1;
+    if (!is_find) limit = room / 87 + 1;
     Hit *hits = NULL; size_t n = 0;
     int rc = is_find ? rb_find_ranked(db, scopes, ns, query, limit, &hits, &n, empty)
                      : rank_postings(db, scopes, ns, query, limit, &hits, &n, empty, 1);
     if (rc != RB_OK) { free(hits); return rc; }
-    size_t end = (size_t)budget - strlen(close);
+    size_t end = strlen(open) + (size_t)room;
     rb_sb_puts(xml, open);
     for (size_t i = 0; i < n; i++) {
         const Hit *h = &hits[i];
@@ -238,7 +243,8 @@ int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, i
     free(hits);
     rb_sb_puts(xml, close);
     if (xml->oom) return RB_ERR_IO;
-    return rc == RB_ERR_BUDGET ? RB_OK : rc;
+    if (rc != RB_OK && rc != RB_ERR_BUDGET) return rc;
+    return budget < frame ? RB_ERR_BUDGET : RB_OK;
 }
 
 #endif

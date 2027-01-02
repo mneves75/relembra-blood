@@ -1988,9 +1988,6 @@ int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_s
     int has_global = (global_scope && global_scope[0] && strcmp(global_scope, session_scope) != 0);
 
     if (!has_global) {
-        if ((size_t)budget_bytes < min_frame) {
-            return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_BUDGET, "budget", NULL, "budget cannot hold wake frame");
-        }
         int brc = rb_build_wake_xml(db, session_scope, budget_bytes, out_text, out_ids, NULL);
         if (brc != RB_OK) {
             rb_sb_free(out_text);
@@ -2501,7 +2498,6 @@ int64_t rb_sqlite_cli_brief(const char *path, const char *session, const char *g
     if (!topic || rb_string_length(topic, 1) > RB_MAX_QUERY_LEN) return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "invalid-argument", NULL, "brief topic too long");
     if (budget < 0 || budget > RB_MAX_BUDGET_BYTES) return rb_write_cli_err(err_buf, err_cap, RB_ERR_ARG, "invalid-argument", NULL, "budget out of range");
     int64_t b = budget > 0 ? budget : RB_DEFAULT_BUDGET_BYTES;
-    if ((size_t)b < strlen("<brief>\n</brief>")) return rb_write_cli_err(err_buf, err_cap, RB_ERR_BUDGET, "budget", NULL, "budget cannot hold brief frame");
     RbDb *db = NULL; const char *r = NULL, *m = NULL;
     int rc = open_obs_or_rw(path, &db, &r, &m);
     if (rc != RB_OK) return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed");
