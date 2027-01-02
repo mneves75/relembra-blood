@@ -837,7 +837,8 @@ sys.exit(rc)
     must(run("cp", ["-R", bt, bb]).status === 0, `copy ${label} bl failed`);
     const tw = run(tsBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bt, RELEMBRA_SCOPE: wScope }) });
     const bw = run(bloodBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bb, RELEMBRA_SCOPE: wScope }) });
-    must(tw.status !== 0 && bw.status !== 0, `${label} was not refused: ts=${tw.status} bl=${bw.status}`);
+    must(tw.status === (label === "bad-at" ? 2 : 3) && bw.status === tw.status && bw.stdout === tw.stdout,
+      `${label} refusal differs from TypeScript`);
   }
 
   console.log("PASS 12/12: persistent MCP reuse + WAL scrub + wake tie-break/UTF-8/XML parity");

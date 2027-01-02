@@ -35,6 +35,8 @@ try {
     "bidi\u202echar",
     "zero\u200bwidth",
     `token ${ghToken}`,
+    ...[..."abposr"].flatMap((kind) =>
+      [9, 10].map((length) => ["xox", kind, "-", "1".repeat(length)].join(""))),
     `${pwKey}=supersecret123`,
     `${pwKey}=\${DB_PASSWORD}`,
     "Configurações de produção atualizadas",
@@ -52,7 +54,7 @@ try {
     if (proc.status !== 0) throw new Error(`blood guard failed: ${proc.stderr}`);
     const bloodRule = JSON.parse(proc.stdout).violation ?? null;
     if (tsRule !== bloodRule) {
-      throw new Error(`guard mismatch for ${JSON.stringify(text)}: ts=${tsRule} blood=${bloodRule}`);
+      throw new Error(`guard mismatch at case ${guardChecks + 1}: ts=${tsRule} blood=${bloodRule}`);
     }
     guardChecks++;
   }
@@ -122,6 +124,7 @@ try {
     const tsJson = JSON.parse(tsOut.stdout);
     const bloodJson = JSON.parse(bloodOut.stdout);
     assert.deepEqual(bloodJson, tsJson, `complete find response for ${q}`);
+    assert.equal(bloodOut.stdout, tsOut.stdout, `serialized find response for ${q}`);
     assert.equal(bloodPlain.stdout, tsPlain.stdout, `rendered find response for ${q}`);
     if (q === "tag") {
       assert.equal(bloodJson.data.results.length, 1);

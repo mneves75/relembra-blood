@@ -205,7 +205,7 @@ fn find(store: &Store, args: &Args, format: Format) -> Result<()> {
             out.push_str(if i == 0 { "{\"memory\":" } else { ",{\"memory\":" });
             hit.memory.push_json(&mut out);
             out.push_str(",\"score\":");
-            text::push_g17(&mut out, hit.score);
+            text::push_score(&mut out, hit.score);
             out.push('}');
         }
         out.push_str(if found.no_terms { "],\"emptyQueryTerms\":true}" } else { "]}" });

@@ -71,7 +71,8 @@ static int guard_shapes(const char *s) {
         {"sk-", "_-", 20}, {"sk_live_", "", 16}, {"rk_live_", "", 16},
         {"sk_test_", "", 16}, {"rk_test_", "", 16}, {"xoxb-", "-", 10},
         {"xoxp-", "-", 10}, {"xoxa-", "-", 10}, {"xoxs-", "-", 10},
-        {"xoxr-", "-", 10}, {"AIza", "_-", 35}, {"npm_", "", 36}, {"hf_", "", 30}
+        {"xoxr-", "-", 10}, {"xoxo-", "-", 10}, {"AIza", "_-", 35},
+        {"npm_", "", 36}, {"hf_", "", 30}
     };
     for (const char *p = s; *p; p++) {
         if (*p == '-' && guard_private_key(p)) return 1;

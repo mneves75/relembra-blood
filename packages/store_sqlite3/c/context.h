@@ -51,11 +51,6 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC," id_order " ASC LIMIT ?2"
 
-static int context_metadata(const char *id, const char *scope, int64_t rev, int64_t at) {
-    return id && *id && strlen(id) <= 128 && scope && *scope && strlen(scope) <= RB_MAX_SCOPE_BYTES &&
-           rev > 0 && rev <= 9007199254740991LL && at >= -RB_MAX_EPOCH_MS && at <= RB_MAX_EPOCH_MS;
-}
-
 static const char *context_tier(int64_t tier) {
     return tier == 2 ? "owner" : tier == 1 ? "agent" : "untrusted";
 }
@@ -95,7 +90,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     while (rb_step(s) == SQLITE_ROW) {
         const char *id = rb_text(s, 0), *sc = rb_text(s, 1);
         int64_t rev = rb_int(s, 2), at = rb_int(s, 3), tier = rb_int(s, 4);
-        if (!context_metadata(id, sc, rev, at)) { rc = RB_ERR_INTEGRITY; break; }
+        rc = context_metadata(id, sc, rev, at);
+        if (rc != RB_OK) break;
         if (!index_only) {
             rc = context_append(xml, end, out_ids, id, sc, rev, at, context_tier(tier), rb_text(s, 5));
             if (rc == RB_OK) {
@@ -154,8 +150,9 @@ static int brief_summaries(RbDb *db, char **scopes, size_t ns, Hit *hits, size_t
     while (rb_step(s) == SQLITE_ROW) {
         const char *id = rb_text(s, 0), *scope = rb_text(s, 1);
         int64_t rev = rb_int(s, 2), at = rb_int(s, 3);
-        if (!context_metadata(id, scope, rev, at)) { rc = RB_ERR_INTEGRITY; break; }
-        if (rc == RB_OK) rc = context_append(xml, end, ids, id, scope, rev, at, context_tier(rb_int(s, 4)), rb_text(s, 5));
+        int check = context_metadata(id, scope, rev, at);
+        if (check != RB_OK) { rc = check; break; }
+        if (rc == RB_OK && end) rc = context_append(xml, end, ids, id, scope, rev, at, context_tier(rb_int(s, 4)), rb_text(s, 5));
         if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
     }
     rb_finalize(s);
@@ -172,18 +169,20 @@ int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, i
     /* 87 bytes is the minimum full memory line including its newline. */
     if (!is_find) limit = (budget - frame) / 87 + 1;
     Hit *hits = NULL; size_t n = 0;
-    int rc = (is_find ? rb_find_ranked : rb_rank_posting_indexed)(db, scopes, ns, query, limit, &hits, &n, empty);
+    int rc = is_find ? rb_find_ranked(db, scopes, ns, query, limit, &hits, &n, empty)
+                     : rank_postings(db, scopes, ns, query, limit, &hits, &n, empty, 1);
     if (rc != RB_OK) { free(hits); return rc; }
     size_t end = (size_t)budget - strlen(close);
     rb_sb_puts(xml, open);
     for (size_t i = 0; i < n; i++) {
         const Hit *h = &hits[i];
-        if (!context_metadata(h->id, h->scope, h->rev, h->at)) { rc = RB_ERR_INTEGRITY; break; }
+        int check = context_metadata(h->id, h->scope, h->rev, h->at);
+        if (check != RB_OK) { rc = check; break; }
         if (rc == RB_OK) rc = context_append(xml, end, ids, h->id, h->scope, h->rev, h->at, h->trust, h->text);
         if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
     }
-    if (rc == RB_OK && !is_find && n && n < (size_t)limit)
-        rc = brief_summaries(db, scopes, ns, hits, n, xml, end, ids);
+    if ((rc == RB_OK || rc == RB_ERR_BUDGET) && !is_find && n && n < (size_t)limit)
+        rc = brief_summaries(db, scopes, ns, hits, n, xml, rc == RB_OK ? end : 0, ids);
     free(hits);
     rb_sb_puts(xml, close);
     if (xml->oom) return RB_ERR_IO;

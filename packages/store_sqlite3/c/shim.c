@@ -1133,9 +1133,18 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
     return RB_OK;
 }
 
-int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
-                            const char *query, int64_t limit,
-                            Hit **out_hits, size_t *out_n, int *out_empty_terms) {
+static int context_metadata(const char *id, const char *scope, int64_t rev, int64_t at) {
+    /* The TS SQLite driver raises a RangeError before the renderer sees
+       integers it cannot represent. Invalid render metadata is a TypeError. */
+    const int64_t safe = 9007199254740991LL;
+    if (rev < -safe || rev > safe || at < -safe || at > safe) return RB_ERR_ARG;
+    if (!id || !*id || strlen(id) > RB_MAX_ID_BYTES || !scope || !*scope || strlen(scope) > RB_MAX_SCOPE_BYTES ||
+        rev <= 0 || at < -RB_MAX_EPOCH_MS || at > RB_MAX_EPOCH_MS) return RB_ERR_INTERNAL;
+    return RB_OK;
+}
+
+static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *query, int64_t limit,
+                         Hit **out_hits, size_t *out_n, int *out_empty_terms, int brief) {
     *out_hits = NULL; *out_n = 0;
     if (out_empty_terms) *out_empty_terms = 0;
     TermCount *terms = NULL;
@@ -1174,7 +1183,12 @@ int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
 
     rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id "
                                  : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id ");
-    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
+    /* A brief validates matching metadata beyond its visible prefix. Keep
+       the ordinary find path index-only until the winners are known. */
+    if (brief) rb_sb_puts(&sql, ",m.id,m.scope,m.revision_number,m.revised_at ");
+    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope ");
+    if (brief) rb_sb_puts(&sql, "JOIN memories m ON m.position=d.position AND m.scope=d.scope AND m.status='live' ");
+    rb_sb_puts(&sql, "WHERE p.scope IN (");
     rb_sb_puts(&sql, ph.data); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
     if (sql.oom) { rc = RB_ERR_IO; goto done; }
     if (rb_prepare(db, sql.data, &s)) goto done;
@@ -1189,6 +1203,10 @@ int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
             while (rb_step(s) == SQLITE_ROW) {
                 int f = rb_int(s, 1);
                 if (f <= 0) continue;
+                if (brief) {
+                    rc = context_metadata(rb_text(s, 5), rb_text(s, 6), rb_int(s, 7), rb_int(s, 8));
+                    if (rc != RB_OK) goto done;
+                }
                 df++;
                 PosAcc *a = posting(&p, s);
                 if (!a) { rc = RB_ERR_IO; goto done; }
@@ -1222,6 +1240,11 @@ done:
     rb_finalize(s); rb_sb_free(&sql); rb_sb_free(&ph);
     free(terms); free(p.tab); rb_sb_free(&p.ids); free(heap);
     return db->error ? db->error : rc;
+}
+
+int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes, const char *query, int64_t limit,
+                            Hit **out_hits, size_t *out_n, int *out_empty_terms) {
+    return rank_postings(db, scopes, nscopes, query, limit, out_hits, out_n, out_empty_terms, 0);
 }
 
 /* ---- Core DB mutations & serializers ---- */
@@ -2298,6 +2321,38 @@ int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
     return RB_OK;
 }
 
+/* Positive, finite BM25 scores. Choose the shortest precision that preserves
+   the binary64 value, then apply JSON.stringify's exponent thresholds. */
+static void append_score(SBuf *out, double score) {
+    char text[48];
+    int digits = 15;
+    snprintf(text, sizeof(text), "%.*g", digits, score);
+    if (strtod(text, NULL) == score) {
+        char shorter[48];
+        while (digits > 1) {
+            snprintf(shorter, sizeof(shorter), "%.*g", digits - 1, score);
+            if (strtod(shorter, NULL) != score) break;
+            strcpy(text, shorter);
+            digits--;
+        }
+    } else {
+        do {
+            snprintf(text, sizeof(text), "%.*g", ++digits, score);
+        } while (digits < 17 && strtod(text, NULL) != score);
+    }
+    char *e = strchr(text, 'e');
+    if (e) {
+        int exponent = atoi(e + 1);
+        if (exponent >= -6 && exponent < 21) {
+            int places = digits - 1 - exponent;
+            snprintf(text, sizeof(text), "%.*f", places > 0 ? places : 0, score);
+        } else {
+            snprintf(e, sizeof(text) - (size_t)(e - text), "e%+d", exponent);
+        }
+    }
+    rb_sb_puts(out, text);
+}
+
 int64_t rb_sqlite_cli_find(const char *path, const char *session, const char *global,
                            const char *query, int64_t limit, int64_t json_mode,
                            char *err_buf, size_t err_cap) {
@@ -2334,8 +2389,7 @@ int64_t rb_sqlite_cli_find(const char *path, const char *session, const char *gl
             }
             rb_sb_puts(&out, "{\"memory\":");
             rb_append_memory_row_json(row, 0, &out);
-            char scb[48]; snprintf(scb, sizeof(scb), "%.17g", hits[i].score);
-            rb_sb_puts(&out, ",\"score\":"); rb_sb_puts(&out, scb); rb_sb_putc(&out, '}');
+            rb_sb_puts(&out, ",\"score\":"); append_score(&out, hits[i].score); rb_sb_putc(&out, '}');
         }
         rb_finalize(row);
         rb_sb_puts(&out, nh == 0 && empty_terms ? "],\"emptyQueryTerms\":true}" : "]}");

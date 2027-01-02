@@ -1,6 +1,7 @@
 // Compare public renderings on one synthetic store, including ids carried by each frame.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -67,6 +68,30 @@ try {
   // Exercise the bounded scan with an older pinned row and a changed sequence.
   json(ts, ["supersede", first, "updated row outside the recent window"]);
   for (const budget of [80, 180, 320]) compare("wake", "--budget", String(budget));
+  // An overflow ends rendering, but a bad revision in a later hit or a
+  // covering summary must still fail the entire brief.
+  env.RELEMBRA_SCOPE = "metadata";
+  const target = json(ts, ["note", "orion " + "x".repeat(220)]).memory.id;
+  const summary = json(ts, ["summarize", "aggregate", "--of", target + "@1"]).memory.id;
+  const args = ["brief", "orion", "--budget", "145"];
+  assert.deepEqual(compare(...args).memoryIds, []);
+  const bad = (id: string) => {
+    const db = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
+    try {
+      db.run("UPDATE memories SET revised_at = CASE WHEN id = ? THEN 9000000000000000 ELSE noted_at END WHERE scope = ?", [id, env.RELEMBRA_SCOPE]);
+    } finally {
+      db.close();
+    }
+    const results = [ts, native].map((bin) =>
+      spawnSync(bin, [...args, "--json"], { cwd: dir, env, encoding: "utf8" }));
+    assert.equal(results[0].status, 3);
+    assert.equal(results[1].status, results[0].status, "invalid metadata after overflow");
+    assert.deepEqual(JSON.parse(results[1].stdout), JSON.parse(results[0].stdout));
+  };
+  bad(summary);
+  for (let i = 0; i < 4; i++) json(ts, ["note", "orion"]);
+  bad(target);
+  compare("brief", "aggregate");
   console.log("Context parity:", comparisons, "CLI renderings and 3 MCP calls");
 } finally {
   rmSync(dir, { recursive: true, force: true });

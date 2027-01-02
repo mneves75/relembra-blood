@@ -152,6 +152,7 @@ const TOKENS: &[(&str, usize, &str)] = &[
     ("xoxb-", 10, "-"),
     ("xoxp-", 10, "-"),
     ("xoxa-", 10, "-"),
+    ("xoxo-", 10, "-"),
     ("xoxr-", 10, "-"),
     ("xoxs-", 10, "-"),
     ("AIza", 35, "-_"),
@@ -351,21 +352,12 @@ pub fn push_iso(out: &mut String, ms: i64) {
     );
 }
 
-/// Appends `x` as C's `%.17g` does, which is how the released CLI prints scores.
-pub fn push_g17(out: &mut String, x: f64) {
-    let scientific = format!("{x:.16e}");
-    let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let trim = |s: &str| match s.contains('.') {
-        true => s.trim_end_matches('0').trim_end_matches('.').to_owned(),
-        false => s.to_owned(),
-    };
-    if (-4..17).contains(&exponent) {
-        let places = usize::try_from(16 - exponent).unwrap_or(0);
-        out.push_str(&trim(&format!("{x:.places$}")));
+/// BM25 scores are positive and bounded above by the exact-id score.
+pub fn push_score(out: &mut String, x: f64) {
+    if x < 1e-6 {
+        push_fmt(out, format_args!("{x:e}"));
     } else {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        push_fmt(out, format_args!("{}e{sign}{:02}", trim(digits), exponent.abs()));
+        push_fmt(out, format_args!("{x}"));
     }
 }
 
@@ -447,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_times_and_scores_like_c() {
+    fn formats_utc_timestamps() {
         for (ms, want) in [
             (0, "1970-01-01T00:00:00.000Z"),
             (951_782_400_123, "2000-02-29T00:00:00.123Z"),
@@ -456,19 +448,6 @@ mod tests {
         ] {
             let mut out = String::new();
             push_iso(&mut out, ms);
-            assert_eq!(out, want);
-        }
-        for (x, want) in [
-            (1e9, "1000000000"),
-            (0.5, "0.5"),
-            (1.2199390377855, "1.2199390377854999"),
-            (0.1 + 0.2, "0.30000000000000004"),
-            (1.0 / 3.0, "0.33333333333333331"),
-            (0.000_012_5, "1.2500000000000001e-05"),
-            (1e15, "1000000000000000"),
-        ] {
-            let mut out = String::new();
-            push_g17(&mut out, x);
             assert_eq!(out, want);
         }
     }
