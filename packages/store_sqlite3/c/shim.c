@@ -2051,9 +2051,29 @@ static int cmp_wake_key(const void *a, const void *b) {
     return 0;
 }
 
+static uint32_t first_u16(uint32_t cp) {
+    return (cp >= 0x10000u && cp <= 0x10FFFFu) ? (0xD800u + ((cp - 0x10000u) >> 10)) : cp;
+}
+
+static int cmp_utf16(const char *a, const char *b) {
+    const unsigned char *ua = (const unsigned char *)a;
+    const unsigned char *ub = (const unsigned char *)b;
+    size_t la = strlen(a), lb = strlen(b), pa = 0, pb = 0;
+    while (pa < la && pb < lb) {
+        uint32_t ca = rb_utf8_decode(ua, la, &pa);
+        uint32_t cb = rb_utf8_decode(ub, lb, &pb);
+        if (ca != cb) {
+            uint32_t ha = first_u16(ca), hb = first_u16(cb);
+            if (ha != hb) return ha < hb ? -1 : 1;
+            return ca < cb ? -1 : 1;
+        }
+    }
+    return (pa < la) - (pb < lb);
+}
+
 static int cmp_wake_tie(const void *a, const void *b) {
     const WakeTie *ta = (const WakeTie *)a, *tb = (const WakeTie *)b;
-    return strcmp(ta->id, tb->id);
+    return cmp_utf16(ta->id, tb->id);
 }
 
 static uint8_t wake_group_of(const WakeKey *k, int covered) {
@@ -2093,16 +2113,27 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     const char *key_sql = db->pg
         ? "SELECT CASE WHEN strpos(provenance, '\"trust\":\"owner\"') > 0 THEN 2 "
           "            WHEN strpos(provenance, '\"trust\":\"agent\"') > 0 THEN 1 ELSE 0 END, "
-          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, length(id) "
+          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, octet_length(id), "
+          "CASE WHEN id = '' OR octet_length(id) > 128 "
+          "       OR scope = '' OR octet_length(scope) > 256 "
+          "       OR revision_number < 1 OR revision_number > 9007199254740991 "
+          "       OR revised_at < -8640000000000000 OR revised_at > 8640000000000000 "
+          "     THEN 1 ELSE 0 END "
           "FROM memories WHERE scope = ? AND status = 'live'"
         : "SELECT CASE WHEN instr(provenance, '\"trust\":\"owner\"') > 0 THEN 2 "
           "            WHEN instr(provenance, '\"trust\":\"agent\"') > 0 THEN 1 ELSE 0 END, "
-          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, length(id) "
+          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, length(CAST(id AS BLOB)), "
+          "CASE WHEN typeof(id) != 'text' OR id = '' OR length(CAST(id AS BLOB)) > 128 "
+          "       OR typeof(scope) != 'text' OR scope = '' OR length(CAST(scope AS BLOB)) > 256 "
+          "       OR typeof(revision_number) != 'integer' OR revision_number < 1 OR revision_number > 9007199254740991 "
+          "       OR typeof(revised_at) != 'integer' OR revised_at < -8640000000000000 OR revised_at > 8640000000000000 "
+          "     THEN 1 ELSE 0 END "
           "FROM memories WHERE scope = ? AND status = 'live'";
     if (rb_prepare(db, key_sql, &s) != SQLITE_OK) { rc = db->error ? db->error : RB_ERR_SQLITE; goto wake_done; }
     rb_bind_text(s, 1, scope);
     int wstep;
     while ((wstep = rb_step(s)) == SQLITE_ROW) {
+        if (rb_int(s, 6) != 0) { rb_finalize(s); rc = RB_ERR_INTEGRITY; goto wake_done; }
         if (nkeys == cap_keys) {
             size_t ncap = cap_keys == 0 ? 64 : cap_keys * 2;
             WakeKey *nk = realloc(keys, ncap * sizeof(WakeKey));

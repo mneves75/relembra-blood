@@ -162,7 +162,10 @@ def exercise(root):
             cli("redact", ext_id)
             after_red = live_mcp(5, "find", {"query": "pg_live_99"})
             assert "error" not in after_red and not after_red.get("result", {}).get("isError"), after_red
-            after_text = after_red["result"]["content"][0]["text"]
+            content = after_red.get("result", {}).get("content")
+            assert isinstance(content, list) and content and isinstance(content[0], dict), after_red
+            after_text = content[0].get("text")
+            assert isinstance(after_text, str), after_red
             assert ext_id not in after_text and "Lanterna" not in after_text, after_red
             after_ok = live_mcp(6, "note", {"text": "Ainda ativo pg_after_red"})
             assert after_ok["result"]["structuredContent"]["memoryId"]

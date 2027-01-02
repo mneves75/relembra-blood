@@ -748,8 +748,12 @@ sys.exit(rc)
     }
     const f4 = await call(7, "find", { query: "canary_p2_gone_888" });
     if (f4.error || !f4.result || f4.result.isError) throw new Error("f4 returned error: " + JSON.stringify(f4));
-    const f4Text = f4.result.content?.[0]?.text ?? "";
-    if (typeof f4Text !== "string" || f4Text.includes(extId) || f4Text.includes("canary_p2_gone_888")) {
+    const f4Content = f4.result.content;
+    if (!Array.isArray(f4Content) || f4Content.length === 0 || typeof f4Content[0]?.text !== "string") {
+      throw new Error("f4 missing text content: " + JSON.stringify(f4));
+    }
+    const f4Text = f4Content[0].text;
+    if (f4Text.includes(extId) || f4Text.includes("canary_p2_gone_888")) {
       throw new Error("persistent MCP served redacted memory: " + f4Text);
     }
     // Unconditional sidecar/dir mode check on every acquisition, without changing data_version.
@@ -816,7 +820,44 @@ sys.exit(rc)
     must(tw.status === 0 && bw.status === 0, `wakesum bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
     must(bw.stdout === tw.stdout, `wakesum parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
   }
-  console.log("PASS 12/12: persistent MCP reuse + mode check + WAL scrub + wake phases/summary parity");
+  // UTF-16 tie-break parity: U+1F600 (D83D DE00) must sort before U+E000 even though UTF-8 puts E000 first.
+  const wuScope = "b3/wake-u16";
+  const wuTs = join(work, "wakeu16-ts");
+  const wuBl = join(work, "wakeu16-bl");
+  const wuTsEnv = cleanEnv({ RELEMBRA_HOME: wuTs, RELEMBRA_SCOPE: wuScope });
+  const wuBlEnv = cleanEnv({ RELEMBRA_HOME: wuBl, RELEMBRA_SCOPE: wuScope });
+  must(run(tsBin, ["init"], { env: wuTsEnv }).status === 0, "wakeu16 init failed");
+  const u16Rows = [
+    ["id-\uE000", 10, "BMP PUA inserted first"],
+    ["id-\u{1F600}", 10, "Astral emoji sorts first in UTF-16"],
+  ] as const;
+  for (const [id, seq, text] of u16Rows) {
+    const prov = JSON.stringify({ agent: "t", harness: "cli", model: "m", host: "h", trust: "agent", opId: `op-${id}` });
+    const sql = `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('${id}', '${wuScope}', ${seq}, 0, 1700000000000, 1, '${text}', 1700000000000, '${prov}', 'live');`;
+    must(run("sqlite3", [join(wuTs, "relembra.db"), sql]).status === 0, `seed u16 failed`);
+  }
+  must(run("cp", ["-R", wuTs, wuBl]).status === 0, "copy wakeu16 store failed");
+  for (const bud of [80, 9500]) {
+    const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wuTsEnv });
+    const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wuBlEnv });
+    must(tw.status === 0 && bw.status === 0, `wakeu16 bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
+    must(bw.stdout === tw.stdout, `wakeu16 parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
+  }
+  // Corrupt trailing-row metadata must fail wake even after the index phase overflows into validate.
+  for (const [label, colSql] of [
+    ["bad-at", `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('id-bad-at', '${wScope}', 1, 0, 1700000000000, 1, 'Out of range date', 9999999999999999, '{"agent":"t","harness":"cli","model":"m","host":"h","trust":"agent","opId":"op-bad-at"}', 'live');`],
+    ["bad-id-len", `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('${"x".repeat(129)}', '${wScope}', 1, 0, 1700000000000, 1, 'Overlong id', 1700000000000, '{"agent":"t","harness":"cli","model":"m","host":"h","trust":"agent","opId":"op-bad-id"}', 'live');`],
+  ] as const) {
+    const bt = join(work, `wake-${label}-ts`);
+    const bb = join(work, `wake-${label}-bl`);
+    must(run("cp", ["-R", wTs, bt]).status === 0, `copy ${label} ts failed`);
+    must(run("sqlite3", [join(bt, "relembra.db"), colSql]).status === 0, `seed ${label} failed`);
+    must(run("cp", ["-R", bt, bb]).status === 0, `copy ${label} bl failed`);
+    const tw = run(tsBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bt, RELEMBRA_SCOPE: wScope }) });
+    const bw = run(bloodBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bb, RELEMBRA_SCOPE: wScope }) });
+    must(tw.status !== 0 && bw.status !== 0, `${label} was not refused: ts=${tw.status} bl=${bw.status}`);
+  }
+  console.log("PASS 12/12: persistent MCP reuse + mode check + WAL scrub + wake phases/summary/u16/validate parity");
 
   console.log(JSON.stringify({ ok: true, passed: 12, total: 12, liveMemories: tsCount }));
 } finally {

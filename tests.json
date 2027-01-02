@@ -7,14 +7,14 @@
       "command": "BLOOD_TOOLCHAIN=0.0.25 scripts/init.sh",
       "expected": "Version declarations match, workspace checks pass, native tests pass, macOS release binary and checksum built",
       "status": "passed",
-      "evidence": "ok: check; 7/7 native tests passed; bin/relembra 679973 B sha256 56adb220039d88e085a96ad791e2501a866cbbaf6e1ad78f7edc595f375a3e6b"
+      "evidence": "ok: check; 7/7 native tests passed; bin/relembra 679973 B sha256 67132858e3fbda535169d3d90d5e36867496c991b064a20841caa886607e1a1b"
     },
     {
       "id": "linux",
       "command": "scripts/build-linux.sh && /opt/homebrew/opt/llvm@22/bin/llvm-readelf -d -V bin/relembra-linux-x64",
       "expected": "x86-64 ELF with only declared dynamic libraries, GLIBC <= 2.38, no eager libpq",
       "status": "passed",
-      "evidence": "bin/relembra-linux-x64 684488 B sha256 980c3375dd0591e03b249432a6b329f84c35456a2fa840298c2bf6e15daad56f; NEEDED: libm.so.6, libsqlite3.so.0, libc.so.6; max GLIBC_2.38"
+      "evidence": "bin/relembra-linux-x64 685912 B sha256 04f7f0e5492b9fc55bfa1dca6c34330d6a139fb279adc6d61319e97d54e7374d; NEEDED: libm.so.6, libsqlite3.so.0, libc.so.6; max GLIBC_2.38"
     },
     {
       "id": "mcp",
@@ -35,7 +35,7 @@
       "command": "bun scripts/diff-conformance.ts && TS_REPO=\"$TS_ROOT\" bash scripts/b0-cross-runtime-check.sh && bun scripts/handoff-bot-e2e.ts && CLI_BIN=\"$PWD/bin/relembra\" node scripts/cli-parity.ts && bun scripts/b3-dropin-e2e.ts",
       "expected": "Guard, ranking, wake, migrations, handoffs, MCP, persistent reuse, WAL scrub, and launchers agree with TS 1.0.0-beta.23",
       "status": "passed",
-      "evidence": "diff-conformance ok (10 guard, 6 query, wakeByteIdentical=true, 5 export lines, dual-era MCP); B0_CROSS_RUNTIME_PASS=true; handoff-bot-e2e PASS; cli-parity exit 0; b3-dropin-e2e 12/12 PASS (includes persistent MCP reuse, unconditional chmod refusal/recovery, WAL scrub, budget 84 irreversible wake phase parity, summary/covered/untrusted-summary wake parity)"
+      "evidence": "diff-conformance ok (10 guard, 6 query, wakeByteIdentical=true, 5 export lines, dual-era MCP); B0_CROSS_RUNTIME_PASS=true; handoff-bot-e2e PASS; cli-parity exit 0; b3-dropin-e2e 12/12 PASS (includes persistent MCP reuse, unconditional chmod refusal/recovery, WAL scrub, budget 84 irreversible wake phase parity, summary/covered/untrusted-summary wake parity, UTF-16 tie-break parity, corrupt trailing-row validation)"
     },
     {
       "id": "postgres",
@@ -49,7 +49,7 @@
       "command": "scripts/with-postgres.sh bun test ./test/blood.test.ts (with RELEMBRA_BLOOD_TEST_BINARY=$BLOOD_BIN)",
       "expected": "All shared Store cases pass on SQLite and PostgreSQL",
       "status": "passed",
-      "evidence": "137 pass, 0 fail (4.98s)"
+      "evidence": "137 pass, 0 fail (4.78s)"
     },
     {
       "id": "cli",
@@ -77,14 +77,14 @@
       "command": "python3 -I site/tools/record.py bin/relembra site/data && node site/tools/bench.mjs --out site/data/bench.json ...",
       "expected": "Refreshed site fixtures and 3-way interleaved Blood/TS/Rust benchmarks",
       "status": "passed",
-      "evidence": "60 cold / 300 warm, Apple M5 Pro, load 8.47-12.92: wake-20000 10.961 ms (vs TS 19.496, Rust 9.152), mcp-note-1000 0.231 ms (vs TS 0.249, Rust 0.174), mcp-note-20000 0.296 ms (vs TS 0.328, Rust 0.219), mcp-find-1000 0.172 ms (vs TS 0.114, Rust 0.082), mcp-find-20000 0.234 ms (vs TS 0.162, Rust 0.125)"
+      "evidence": "60 cold / 300 warm, Apple M5 Pro, load 6.87-7.59: start 1.542 ms (vs TS 9.999, Rust 1.579), wake-20000 13.881 ms (vs TS 18.555, Rust 12.059), mcp-note-1000 0.218 ms (vs TS 0.235, Rust 0.166), mcp-note-20000 0.223 ms (vs TS 0.241, Rust 0.173), mcp-find-1000 0.161 ms (vs TS 0.106, Rust 0.078), mcp-find-20000 0.218 ms (vs TS 0.149, Rust 0.121)"
     },
     {
       "id": "site",
       "command": "BASE_PATH=/relembra-blood bash site/build.sh",
       "expected": "Site checks, lint, 18 tests, WASM and HTML build succeed",
       "status": "passed",
-      "evidence": "ok: check; 18/18 tests passed; / 52257B HTML + /en 51429B HTML, 7 islands each, 195287B gz wasm"
+      "evidence": "ok: check; 18/18 tests passed; / 52279B HTML + /en 51443B HTML, 7 islands each, 195287B gz wasm"
     }
   ]
 }
