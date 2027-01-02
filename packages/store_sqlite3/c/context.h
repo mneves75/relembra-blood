@@ -20,7 +20,7 @@
 #define CTX_PENDING(id_order) \
     "SELECT m.id,m.scope,m.seq,m.pinned,m.noted_at,m.revision_number,m.text,m.revised_at," \
     "m.provenance,m.status,m.superseded_by,m.sources,m.origin FROM live m " \
-    "WHERE NOT m.pinned AND m.sources IS NULL AND m.id NOT IN (SELECT id FROM covered) " \
+    "WHERE m.pinned<>TRUE AND m.sources IS NULL AND m.id NOT IN (SELECT id FROM covered) " \
     "ORDER BY m.seq," id_order " DESC LIMIT ?2"
 
 static int prepare_pending(RbDb *db, RbStmt **stmt) {
@@ -45,28 +45,30 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
    older pins and sequence ties too, even when the recent window is full. */
 #define CTX_WAKE_INSUFFICIENT \
     "NOT EXISTS (SELECT 1 FROM memories w WHERE w.scope=?1 AND w.status='live' AND " \
-    CTX_SQLITE_TIER("w") ">0 AND (w.pinned OR (w.seq >= (SELECT min(seq) FROM recent) " \
+    CTX_SQLITE_TIER("w") ">0 AND (w.pinned=1 OR (w.seq >= (SELECT min(seq) FROM recent) " \
     "AND w.sources IS NULL AND w.id NOT IN (SELECT id FROM covered))) LIMIT 1 OFFSET (?2-1))"
-/* Only the two candidate queries select position. The fallback and source
-   lookups select the memory columns without the SQLite row number. */
-#define CTX_WAKE_SCAN "m.pinned=1 OR m.sources IS NOT NULL OR m.position >= (SELECT min(position) FROM recent) " \
-    "OR m.seq >= (SELECT min(seq) FROM recent)"
+/* Invalid recent metadata sends SQLite straight to the fallback. Only the
+   recent query and the optional tail scan read the position column. */
+#define CTX_WAKE_RECENT "m.position >= (SELECT min(position) FROM recent)"
+#define CTX_WAKE_TAIL "m.pinned=1 OR m.sources IS NOT NULL OR m.seq >= (SELECT min(seq) FROM recent)"
+#define CTX_WAKE_POSITION CTX_WAKE_RECENT " OR ((" CTX_WAKE_TAIL " OR " CTX_INVALID(CTX_SQLITE_BYTES) ") " \
+    "AND NOT EXISTS (SELECT 1 FROM recent m WHERE " CTX_INVALID(CTX_SQLITE_BYTES) "))"
 #define CTX_WAKE_OVERFLOW CTX_REV_OVERFLOW \
-    " OR (" CTX_OVERFLOW("m.position") " AND (" CTX_WAKE_SCAN " OR " CTX_INVALID(CTX_SQLITE_BYTES) "))" \
-    " OR ((" CTX_ROW_OVERFLOW ") AND (" CTX_WAKE_SCAN " OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
+    " OR (" CTX_OVERFLOW("m.position") " AND (" CTX_WAKE_POSITION "))" \
+    " OR ((" CTX_ROW_OVERFLOW ") AND (" CTX_WAKE_RECENT " OR " CTX_WAKE_TAIL " OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
     "WHERE sm.scope=?1 AND sm.status='live' AND json_extract(j.value,'$.memoryId')=m.id) " \
     "OR EXISTS (SELECT 1 FROM memories m WHERE m.scope=?1 AND m.status='live' AND (" CTX_INVALID(CTX_SQLITE_BYTES) ")) " \
     "OR " CTX_WAKE_INSUFFICIENT "))"
 #define CTX_WAKE(tier_of, bytes, id_order, overflow, extra) \
-    ", recent AS (SELECT m.id,m.position,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
+    ", recent AS (SELECT m.id,m.position,m.seq,m.sources,m.pinned,m.revision_number,m.revised_at," tier_of("m") " AS tier FROM memories m " \
     "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
     "cutoff AS (SELECT min(seq) AS oldest FROM recent WHERE tier>0 AND " \
-    "(pinned OR (sources IS NULL AND id NOT IN (SELECT id FROM covered))) HAVING count(*)>=?2) " \
-    "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned," \
+    "(pinned=TRUE OR (sources IS NULL AND id NOT IN (SELECT id FROM covered))) HAVING count(*)>=?2) " \
+    "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned=TRUE," \
     "CASE WHEN " overflow " THEN 1 ELSE 0 END AS range_error FROM live m " \
-    "WHERE m.pinned OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " OR " extra " " \
+    "WHERE m.pinned=TRUE OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " OR " extra " " \
     "ORDER BY range_error DESC,CASE WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
-    "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
+    "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned=TRUE AND m.tier>0 THEN 0 " \
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC," id_order " ASC LIMIT ?2"
 

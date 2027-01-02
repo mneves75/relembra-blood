@@ -31,7 +31,7 @@ static void identity(RbStmt *s, SBuf *out) {
 
 static int memory_row(RbStmt *s, SBuf *out) {
     identity(s, out);
-    rb_sb_puts(out, rb_int(s, 3) ? ",\"pinned\":true" : ",\"pinned\":false");
+    rb_sb_puts(out, rb_int(s, 3) == 1 ? ",\"pinned\":true" : ",\"pinned\":false");
     rb_sb_puts(out, ",\"notedAt\":"); rb_sb_i64(out, rb_int(s, 4));
     rb_sb_puts(out, ",\"revision\":{\"number\":"); rb_sb_i64(out, rb_int(s, 5));
     rb_sb_puts(out, ",\"text\":"); rb_sb_json_str(out, rb_text(s, 6));

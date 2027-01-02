@@ -1031,7 +1031,7 @@ typedef struct {
     int64_t pos, seq;
     size_t id_offset;
     int length;
-    unsigned char used, invalid_doc;
+    unsigned char used, invalid_doc, missing_doc;
     /* Exact matches win over stems. A negative count denotes a stem-only match. */
     int frequency[RB_MAX_QUERY_TERMS];
 } PosAcc;
@@ -1106,7 +1106,9 @@ static PosAcc *posting(Positions *p, RbStmt *s, int64_t pos, int sqlite) {
     }
     a->length = (int)length;
     a->id_offset = p->ids.len;
-    rb_sb_puts(&p->ids, rb_text(s, 4));
+    const char *id = rb_text(s, 4);
+    a->missing_doc = !id;
+    if (id) rb_sb_puts(&p->ids, id);
     rb_sb_putc(&p->ids, 0);
     p->count++;
     return p->ids.oom ? NULL : a;
@@ -1125,7 +1127,7 @@ static void read_hit(RbStmt *s, Hit *h) {
     snprintf(h->id, sizeof(h->id), "%s", rb_text(s, 0));
     snprintf(h->scope, sizeof(h->scope), "%s", rb_text(s, 1));
     h->seq = rb_int(s, 2);
-    h->pinned = rb_int(s, 3);
+    h->pinned = rb_int(s, 3) == 1;
     h->noted_at = rb_int(s, 4);
     h->rev = rb_int(s, 5);
     h->at = rb_int(s, 6);
@@ -1254,6 +1256,7 @@ static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
         for (size_t i = 0; i < n; i++) {
             const PosAcc *a = batch[i].doc;
             if (a->invalid_doc) goto done;
+            if (a->missing_doc) continue;
             double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
             double score = posting_score(a, nq, idf, norm);
             if (score > 0) keep_score(hits, &kept, limit, (Score){a, score});
@@ -1267,6 +1270,23 @@ static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
 done:
     free(rows); free(batch); free(hits);
     return rc;
+}
+
+static int collect_postings(RbDb *db, RbStmt *s, Positions *p, size_t term, int form, int64_t *df) {
+    while (rb_step(s) == SQLITE_ROW) {
+        int64_t f = rb_int(s, 1);
+        if (f <= 0) continue;
+        int64_t pos = rb_int(s, 0);
+        if (!db->pg && (unsafe_integer(pos) || unsafe_integer(f))) return RB_ERR_ARG;
+        /* A missing SQLite document still occupies a slot in the bound
+           heap. PostgreSQL's inner join excludes it before the count. */
+        (*df)++;
+        PosAcc *a = posting(p, s, pos, !db->pg);
+        if (!a) return RB_ERR_IO;
+        int32_t count = (int32_t)f;
+        if (count > 0 && !a->frequency[term]) a->frequency[term] = form ? -count : count;
+    }
+    return db->error;
 }
 
 static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *query, int64_t limit,
@@ -1311,36 +1331,32 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
 
     rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id,d.length_kept "
                                  : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id,d.length_all ");
-    rb_sb_puts(&sql, "FROM term_postings p LEFT JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
-    rb_sb_puts(&sql, ph.data); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
+    rb_sb_puts(&sql, db->pg ? "FROM term_postings p JOIN " : "FROM term_postings p LEFT JOIN ");
+    rb_sb_puts(&sql, "term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
+    rb_sb_puts(&sql, db->pg ? ph.data : "?"); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
     if (sql.oom) { rc = RB_ERR_IO; goto done; }
     if (rb_prepare(db, sql.data, &s)) goto done;
-    for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)i + 1, scopes[i]);
+    /* SQLite's bound heap keeps the first ties. Scan scopes in caller order
+       instead of letting an IN list put the global scope first. */
+    int scope_params = db->pg ? (int)nscopes : 1;
+    size_t scans = db->pg ? 1 : nscopes;
+    if (db->pg) {
+        for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)i + 1, scopes[i]);
+    }
     double idf[2][RB_MAX_QUERY_TERMS];
     for (size_t t = 0; t < nq; t++) {
         for (int form = 0; form < 2; form++) {
-            rb_reset(s);
-            rb_bind_int(s, (int)nscopes + 1, form);
-            rb_bind_text(s, (int)nscopes + 2, form ? terms[t].stem : terms[t].term);
             int64_t df = 0;
-            while (rb_step(s) == SQLITE_ROW) {
-                int64_t f = rb_int(s, 1);
-                if (f <= 0) continue;
-                int64_t pos = rb_int(s, 0);
-                if (!db->pg && (unsafe_integer(pos) || unsafe_integer(f))) {
-                    rc = RB_ERR_ARG; goto done;
-                }
-                df++;
-                if (rb_is_null(s, 4)) continue;
-                PosAcc *a = posting(&p, s, pos, !db->pg);
-                if (!a) { rc = RB_ERR_IO; goto done; }
-                int32_t count = (int32_t)f;
-                if (count > 0 && !a->frequency[t]) a->frequency[t] = form ? -count : count;
+            for (size_t i = 0; i < scans; i++) {
+                rb_reset(s);
+                if (!db->pg) rb_bind_text(s, 1, scopes[i]);
+                rb_bind_int(s, scope_params + 1, form);
+                rb_bind_text(s, scope_params + 2, form ? terms[t].stem : terms[t].term);
+                rc = collect_postings(db, s, &p, t, form, &df);
+                if (rc != RB_OK) goto done;
             }
-            if (db->error) goto done;
             idf[form][t] = log(1.0 + ((double)docs - (double)df + 0.5) / ((double)df + 0.5));
-            /* The reference never reads the stem if every document matched exactly. */
-            if (!form && df == docs) break;
+            if (!db->pg && !form && df == docs) break;
         }
     }
     if (!p.count) goto done;
@@ -1348,19 +1364,19 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
         rc = check_doc_reads(&p, limit > 0 ? (size_t)limit : 0, nq, idf, avg);
         if (rc != RB_OK) goto done;
     }
-    if (brief) {
-        rc = validate_brief(db, scopes, nscopes, &p, p.count >= (size_t)limit);
-        if (rc != RB_OK) goto done;
-    }
     heap = calloc(p.count, sizeof(*heap));
     if (!heap) { rc = RB_ERR_IO; goto done; }
     size_t n = 0;
     for (size_t i = 0; i < p.cap; i++) {
         const PosAcc *a = p.tab + i;
-        if (!a->used || a->invalid_doc) continue;
+        if (!a->used || a->invalid_doc || a->missing_doc) continue;
         double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
         double score = posting_score(a, nq, idf, norm);
         if (score > 0) heap[n++] = (Ranked){a, p.ids.data + a->id_offset, score};
+    }
+    if (brief && n) {
+        rc = validate_brief(db, scopes, nscopes, &p, n >= (size_t)limit);
+        if (rc != RB_OK) goto done;
     }
     rc = load_ranked(db, scopes, nscopes, heap, n, limit, out_hits, out_n);
 done:
@@ -1649,7 +1665,7 @@ int rb_db_redact_single_in_tx(RbDb *db, const char *memory_id,
     if (mstep == SQLITE_ROW) {
         pos = rb_int(s, 0);
         snprintf(scope_buf, sizeof(scope_buf), "%s", rb_text(s, 1));
-        pinned = rb_int(s, 2);
+        pinned = rb_int(s, 2) == 1;
         if (!rb_is_null(s, 3)) sources_json = strdup(rb_text(s, 3));
         if (!rb_is_null(s, 4)) origin_json = strdup(rb_text(s, 4));
     }
@@ -1956,7 +1972,7 @@ void rb_append_memory_row_json(RbStmt *s, int c, SBuf *out) {
     const char *id = rb_text(s, c + 0);
     const char *sc = rb_text(s, c + 1);
     int64_t seq = rb_int(s, c + 2);
-    int pinned = rb_int(s, c + 3);
+    int pinned = rb_int(s, c + 3) == 1;
     int64_t noted = rb_int(s, c + 4);
     int64_t rev = rb_int(s, c + 5);
     const char *tx = rb_text(s, c + 6);

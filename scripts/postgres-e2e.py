@@ -220,6 +220,20 @@ def exercise(root):
         assert [row["id"] for row in json.loads(outbox)] == carriers
         print("PASS bounded brief summary validation and Unicode erasure order")
 
+        # PostgreSQL ranks only joined documents. An orphaned posting must
+        # leave "orion" with the same one occurrence in the same note as "lyra".
+        ranking = schema("ranking_gap")
+        cli("init", settings=ranking)
+        orphan = cli("note", "orion", settings=ranking)["memory"]["id"]
+        cli("note", "orion lyra", settings=ranking)
+        cli("note", "vega", settings=ranking)
+        expected = cli("find", "lyra", settings=ranking)["results"]
+        assert len(expected) == 1 and len(cli("find", "orion", settings=ranking)["results"]) == 2
+        sql(f"UPDATE ranking_gap.term_docs SET position=-position WHERE memory_id='{orphan}'")
+        actual = cli("find", "orion", settings=ranking)["results"]
+        assert actual == expected, (actual, expected)
+        print("PASS PostgreSQL document frequency excludes orphaned postings")
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             def create(i):
                 return cli("init", settings=schema("multi"))["created"]

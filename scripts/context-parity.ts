@@ -77,6 +77,19 @@ try {
   const wakeDb = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
   const wake = () => compareMcp([{ name: "wake", arguments: { budget: 80 } }])[0].result;
   try {
+    // Only the integer 1 pins a row. A bad recent revision also skips the
+    // tail scan, so its fallback never converts the older row's position.
+    wakeDb.run("UPDATE memories SET pinned=2 WHERE id=?", [weak]);
+    compare("wake", "--budget", "320");
+    compare("pending");
+    wakeDb.run("UPDATE memories SET pinned=1,position=-9007199254740992 WHERE id=?", [weak]);
+    assert.equal(wake().content[0].text, "refused: invalid-argument");
+    wakeDb.run("UPDATE memories SET revision_number=0 WHERE text='dense row 50'");
+    const [fallback] = compareMcp([{ name: "wake", arguments: { budget: 80 } }]);
+    assert.equal(fallback.error.data.code, "internal");
+    wakeDb.run("UPDATE memories SET revision_number=1 WHERE text='dense row 50'");
+    wakeDb.run("UPDATE memories SET pinned=0,position=(SELECT position FROM term_docs WHERE memory_id=?) WHERE id=?",
+      [weak, weak]);
     // The second term lets the SQLite reader exclude the damaged row
     // after the first batch. A single term makes it a top candidate.
     wakeDb.run("UPDATE term_docs SET seq=9007199254740992 WHERE memory_id=?", [weak]);
@@ -85,6 +98,25 @@ try {
     assert.ok(pruned.result.content[0].text.startsWith("<find>"));
     assert.equal(selected.result.content[0].text, "refused: invalid-argument");
     wakeDb.run("UPDATE term_docs SET seq=(SELECT seq FROM memories WHERE id=?) WHERE memory_id=?", [weak, weak]);
+    // Session precedes global even when its name sorts last. The first
+    // batch of tied bounds is read before the stronger hit prunes the rest.
+    env.RELEMBRA_GLOBAL_SCOPE = "project";
+    env.RELEMBRA_SCOPE = "session";
+    json(native, ["note", "dense lyra"]);
+    const early = json(native, ["note", "dense"]).memory.id;
+    for (let i = 1; i < 20; i++) json(native, ["note", "dense"]);
+    wakeDb.run("UPDATE term_docs SET seq=9007199254740992 WHERE memory_id=?", [early]);
+    const scoped = () => compareMcp([{ name: "find", arguments: { query: "dense lyra", limit: 1 } }])[0].result;
+    assert.equal(scoped().content[0].text, "refused: invalid-argument");
+    // The missing document still takes a slot. The 33rd posting stays
+    // outside the first 32 and is pruned before its unsafe seq is read.
+    wakeDb.run("UPDATE term_docs SET position=-position WHERE memory_id=?", [early]);
+    const late = "(SELECT id FROM memories WHERE text='dense row 11')";
+    wakeDb.run(`UPDATE term_docs SET seq=9007199254740992 WHERE memory_id=${late}`);
+    assert.ok(scoped().content[0].text.startsWith("<find>"));
+    wakeDb.run(`UPDATE term_docs SET seq=(SELECT seq FROM memories WHERE id=memory_id) WHERE memory_id=${late}`);
+    env.RELEMBRA_SCOPE = "project";
+    env.RELEMBRA_GLOBAL_SCOPE = "";
     wakeDb.run("UPDATE memories SET noted_at=9007199254740992 WHERE id=?", [weak]);
     wakeDb.run("UPDATE memories SET provenance=json_set(provenance,'$.trust','untrusted') WHERE scope=?", [env.RELEMBRA_SCOPE]);
     assert.equal(wake().content[0].text, "refused: invalid-argument");
