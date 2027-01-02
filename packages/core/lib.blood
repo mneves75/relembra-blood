@@ -345,7 +345,7 @@ pub fn is_stop_word(tok: str) -> bool {
         "foi" | "ser" | "sao" | "tem" | "ter" | "pra" | "pro" | "pela" | "pelo" | "pelas" | "pelos" => true,
         "the" | "an" | "and" | "or" | "of" | "to" | "in" | "on" | "at" | "for" | "with" | "without" => true,
         "is" | "are" | "was" | "were" | "be" | "been" | "it" | "its" | "this" | "that" | "these" => true,
-        "those" | "by" | "from" | "not" | "yes" | "do" | "does" | "did" => true,
+        "those" | "by" | "from" | "not" | "yes" | "does" | "did" => true,
         _ => false,
     }
 }
@@ -555,6 +555,8 @@ test "pt-BR folding, stemmer, xml escape, utf8 slice, and overlap" {
     assert escape_xml("x\u{200b}y") == "x&#8203;y"
     assert utf8_slice_within("ação", 2) == "a"
     assert utf8_slice_within("ação", 3) == "aç"
+    assert is_stop_word("do")
+    assert is_stop_word("does")
     assert jaccard_overlap("database pool size 16", "database pool size 32") >= 0.6
     assert is_one_time_note("Temporary override for hoje")
 }

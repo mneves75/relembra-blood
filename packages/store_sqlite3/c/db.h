@@ -23,6 +23,7 @@ int rb_db_open(const char *path, int init, RbDb **out, const char **rule, const 
 int rb_db_read(const char *path, int timeout, RbDb **out, int *fallback, int diagnostic);
 int rb_db_close(RbDb *db);
 int rb_db_snapshot(RbDb *db);
+int rb_db_end_snapshot(RbDb *db);
 int rb_db_commit(RbDb *db, int rc);
 int rb_db_begin(RbDb *db, int timeout);
 int rb_db_exec(RbDb *db, const char *sql);
@@ -37,6 +38,7 @@ const char *rb_pg_message(int rc);
 int rb_pg_open(RbDb *db, int init, int diagnostic);
 void rb_pg_close(RbPg *pg);
 int rb_pg_begin(RbDb *db);
+int rb_pg_current_schema(RbDb *db);
 int rb_pg_exec(RbDb *db, const char *sql);
 int rb_pg_erase_lock(RbDb *db);
 int rb_pg_begin_exposure(RbDb *db);

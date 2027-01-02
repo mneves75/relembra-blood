@@ -66,8 +66,8 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
         id: pick(en, "velocidade", "speed"),
         title: pick(en, "abre num instante", "opens at once"),
         text: pick(en,
-            "todo começo de sessão chama o binário a frio. a frio ele ganha da referência em TypeScript em quase tudo e fica perto de uma versão em Rust, menos no wake. com o servidor MCP já aberto, as duas respondem antes. os três leram cópias do mesmo banco.",
-            "every session starts by calling the binary cold. cold, it beats the TypeScript reference almost everywhere and stays close to a Rust version, except on wake. once the MCP server is open, both answer sooner. all three read copies of one store."),
+            "todo começo de sessão chama o binário a frio. a frio e ao gravar pelo MCP, o Blood ganha da referência em TypeScript e encosta na versão em Rust, inclusive no wake com 20 mil memórias. na busca quente pelo MCP, as outras duas ainda respondem antes. os três leram cópias do mesmo banco.",
+            "every session starts by calling the binary cold. cold and on MCP writes, Blood beats the TypeScript reference and stays close to the Rust version, including wake with 20,000 memories. on warm MCP search, the other two still answer sooner. all three read copies of one store."),
         link: pick(en, "amostras brutas", "raw samples"),
         href: source("site/data/bench.json"),
     }, mut v) { v =>
@@ -92,8 +92,8 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
         v.cls("p", "caption") { v =>
             v.link("$REPO/tree/main/site/tools/rust", class: "inline") { v => v.text(pick(en, "a versão em Rust", "the Rust version")) }
             v.text(pick(en,
-                " foi feita só para esta medição: tem apenas os comandos medidos e dá as mesmas respostas. os números não comparam só linguagens. o Blood fala com o SQLite por uma camada em C, abre o banco a cada chamada do MCP e, no wake, lê por inteiro todas as memórias. as outras duas mantêm o banco aberto e só leem por inteiro as memórias que podem caber.",
-                " was made only for this measurement: it has just the measured commands and gives the same answers. the numbers compare more than languages. Blood talks to SQLite through a layer in C, opens the store on every MCP call and, on wake, reads every memory in full. the other two keep the store open and read in full only the memories that might fit."))
+                " foi feita só para esta medição: tem apenas os comandos medidos e dá as mesmas respostas. os números não comparam só linguagens. os três mantêm o banco aberto no MCP e, no wake, leem só as linhas que podem caber. o Blood fala com o SQLite por uma camada em C e verifica o arquivo do banco entre chamadas do MCP.",
+                " was made only for this measurement: it has just the measured commands and gives the same answers. the numbers compare more than languages. all three keep the store open in MCP and, on wake, read in full only the memories that might fit. Blood talks to SQLite through a layer in C and checks the store file between MCP calls."))
         }
     }
 }

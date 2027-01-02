@@ -1,6 +1,6 @@
 # Native storage for applications
 
-Use `openBloodStore` from `relembra/blood` with Blood 0.5.0 and
+Use `openBloodStore` from `relembra/blood` with Blood 0.5.1 and
 [the TypeScript 1.0.0-beta.23 host](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23).
 The binding is the supported JavaScript API. Its private pipe protocol can change
 with the two packages. The npm package does not ship a copy of the executable.
