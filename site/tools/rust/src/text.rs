@@ -178,7 +178,8 @@ const SECRET_KEYS: &[&str] = &[
 fn has_credential(text: &str) -> bool {
     (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY"))
         || TOKENS.iter().any(|&(prefix, tail, extra)| has_token(text, prefix, tail, extra))
-        || has_token(&text.to_ascii_lowercase(), "bearer ", 20, "-_")
+        || (text.len() >= "bearer ".len() + 20
+            && has_token(&text.to_ascii_lowercase(), "bearer ", 20, "-_"))
         || has_jwt(text)
         || has_aws_key(text)
         || has_url_credentials(text)
@@ -193,6 +194,9 @@ fn word_starts<'t>(text: &'t str, needle: &'t str) -> impl Iterator<Item = usize
 }
 
 fn has_token(text: &str, prefix: &str, min_tail: usize, extra: &str) -> bool {
+    if text.len() < prefix.len() + min_tail {
+        return false;
+    }
     word_starts(text, prefix).any(|at| {
         text.as_bytes()[at + prefix.len()..]
             .iter()

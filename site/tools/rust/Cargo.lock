@@ -193,6 +193,7 @@ name = "relembra-rust-bench"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "memchr",
  "rusqlite",
  "rustix",
  "serde_json",
