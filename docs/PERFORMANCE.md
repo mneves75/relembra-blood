@@ -9,17 +9,25 @@ process launch and JSON output. Filesystem caches were warm.
 
 | Command | 0.5.1 median / p95 (ms) | 0.6.0 median / p95 (ms) | Peak resident MB, old → new |
 | --- | ---: | ---: | ---: |
-| `find harbor` | 3.456 / 3.697 | 3.435 / 3.684 | 3.817 → 3.654 |
-| `find memory` | 24.815 / 26.013 | 11.787 / 15.730 | 95.060 → 26.018 |
-| `find "memory entry harbor"` | 31.926 / 47.918 | 17.640 / 21.927 | 95.158 → 26.132 |
-| `wake` | 14.352 / 18.776 | 10.896 / 15.411 | 9.060 → 9.060 |
+| `find harbor` | 5.029 / 6.259 | 5.028 / 6.167 | 3.883 → 3.719 |
+| `find memory` | 32.032 / 34.152 | 16.945 / 18.243 | 95.093 → 26.034 |
+| `find "memory entry harbor"` | 38.743 / 43.218 | 22.179 / 26.303 | 95.158 → 26.132 |
+| `wake` | 17.109 / 18.727 | 13.597 / 14.441 | 8.995 → 9.470 |
+| `brief harbor --budget 1024` | 5.565 / 6.123 | 9.338 / 10.483 | 3.785 → 8.749 |
+| `brief memory --budget 1024` | 30.519 / 35.338 | 19.653 / 24.016 | 94.978 → 29.688 |
 
 [The comparison script](../scripts/compare-versions.mjs) alternates the two
 binaries, discards two warm-ups per command and records 30 samples per binary.
 It reports the median of five additional peak RSS readings from macOS
 `/usr/bin/time -l`. It checks the new responses against the TypeScript binary
-before timing. For 0.5.1 it checks wake and the ordered IDs because the old
-serializer rounded scores. Short commands are sensitive to host load.
+before timing. For 0.5.1 it checks wake, briefs and the ordered search IDs
+because the old serializer rounded scores. Short commands are sensitive to host load.
+
+The 1,024-byte budget keeps both briefs below the old 50-entry ceiling. The
+selective brief costs 3.773 ms more at the median. Checking metadata across
+the scope can dominate a short list of matches. Skipping validation would let
+an invalid covering summary silently pass. The dense brief still benefits
+from the lower cost of ranking. Peak memory for wake rose by 0.475 MB.
 
 ```sh
 export TS_ROOT=/absolute/path/to/relembra
@@ -36,8 +44,8 @@ and derive both term lengths and postings from all five words. See
 [site recording](../site/README.md) and [raw samples](../site/data/bench.json)
 for the interleaved comparison with TypeScript and the benchmark-only Rust
 implementation. That run used 60 cold starts and 300 timed warm calls per
-command and size. At 20,000 notes, median warm MCP find was 0.153 ms in
-Blood and 0.146 ms in TypeScript. Median warm note was 0.249 and 0.268 ms,
+command and size. At 20,000 notes, median warm MCP find took 0.367 ms in
+Blood and 0.372 ms in TypeScript. Median warm note took 0.529 and 0.575 ms,
 respectively. Host load and executable digests accompany the raw samples.
 
 ## What changed
@@ -50,14 +58,19 @@ respectively. Host load and executable digests accompany the raw samples.
 - Wake uses the byte budget to bound the number of possible entries. It can
   discard older unpinned candidates only when enough trusted pins or uncovered
   notes already fill the bound. It keeps ties and falls back to a full scan
-  when necessary. Whole memory entries form a prefix, followed by index lines.
+  when there are too few trusted candidates. Whole memory entries form a
+  prefix, followed by index lines.
 - Brief validates matching revisions and covering summaries before limiting
   the rendered entries. It checks invalid rows against the complete set of
   matched positions without fetching every note body. Redaction orders the
   recorded carriers by UTF-16 on both storage engines.
 - MCP reuses connections and parsed tool schemas. It checks the store and ends
   read transactions between calls. The exposure check batches IDs and looks for
-  redactions before returning already-seen content.
+  redactions before returning already-seen content. Ranked reads use the same
+  error mapping as wake. SQLite can refuse an unsafe integer while loading a
+  row, before rendering. Errors in selected rows take priority over a
+  budget too small for an empty frame. The PostgreSQL driver converts big integers from
+  text, so that SQLite-specific refusal does not apply.
 - The macOS executable grew from 679,973 to 762,725 bytes, including Unicode 17
   data. The website caches tokenized notes and graph layer widths. The site
   uses full LTO and `--opt z`. The WebAssembly payload decreased from

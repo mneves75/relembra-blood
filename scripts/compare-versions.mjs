@@ -32,7 +32,11 @@ try {
   for (const bin of [ts, ...Object.values(bins)]) console.log(run(bin, ["--version"]).stdout.trim());
   run(ts, ["init"]);
   seed(home, 20000, scope);
-  for (const cmd of [["find", "harbor"], ["find", "memory"], ["find", "memory entry harbor"], ["wake"]]) {
+  // Keep the brief below the old 50-entry ceiling so both versions render the same bytes.
+  for (const cmd of [
+    ["find", "harbor"], ["find", "memory"], ["find", "memory entry harbor"], ["wake"],
+    ["brief", "harbor", "--budget", "1024"], ["brief", "memory", "--budget", "1024"],
+  ]) {
     const args = [...cmd, "--json"];
     const expected = JSON.parse(run(ts, args).stdout);
     assert.deepEqual(JSON.parse(run(bins.candidate, args).stdout), expected);

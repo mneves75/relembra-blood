@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 — 2027-01-01
+## 0.6.0 — 2027-01-02
 
 - Reduce search allocations, preserve full-length terms, reuse result lookups
   and return full-precision BM25 scores. Search uses Unicode 17 decomposition,
@@ -8,6 +8,10 @@
 - Align note validation, identifier limits, summary coverage, trust ordering,
   context budgets, erasure ordering and MCP responses with TypeScript
   1.0.0-beta.23. Validate summary metadata even when a brief is full.
+- Preserve the error reported by MCP `brief` and `find`. Invalid render
+  metadata produces an internal error. SQLite integers outside JavaScript's
+  safe range produce a tool refusal when the driver reads them. Check
+  selected rows even when the budget cannot fit an empty frame.
 - Keep an MCP connection between calls, revalidate schema and access, release
   snapshots promptly and check existing exposures in one read.
 - Bound wake candidates using trusted rows, preserving ties, older pins,

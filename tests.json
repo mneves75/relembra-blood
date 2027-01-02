@@ -3,8 +3,8 @@
   "baseline": "88c02b6343eb026ec4ce88b391a13e635b8a3d39",
   "reference": "relembra@1.0.0-beta.23",
   "sha256": {
-    "relembra-darwin-arm64": "782e2c2757f10f2e3f2dcaf8340aa3fe86de1a9048b6a12caa6560c6d6e5fddb",
-    "relembra-linux-x64": "4b3ff61ab25812d89d6d1c40eae1759f9b42d8a7af1b22431f0c4c8e45c52034",
+    "relembra-darwin-arm64": "d16ef4fa3d9111342ae37e6c3a1aa2784c05070bd35f5f72fa93691a3784802a",
+    "relembra-linux-x64": "aafe6c4c368c784e245104753168c8324670e2b2b04ecabfbb17b1d972dea82e",
     "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22",
     "reference-tarball": "46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952"
   },
@@ -28,7 +28,7 @@
       "command": "bun scripts/upstream.ts",
       "expected": "Match CLI and shared Store contracts",
       "status": "passed",
-      "evidence": "282/282 CLI, 137/137 Store on SQLite and PostgreSQL. Only the expected native version was adapted in memory."
+      "evidence": "282/282 CLI, 137/137 Store on SQLite and PostgreSQL. The CLI runner uses Bun file isolation to keep command coverage independent of file order. Only the expected native version was adapted in memory."
     },
     {
       "id": "mcp",
@@ -42,7 +42,7 @@
       "command": "bun scripts/context-parity.ts && bun scripts/audit-parity.ts",
       "expected": "Compare context and audit output",
       "status": "passed",
-      "evidence": "14 CLI renderings, 5 metadata refusals including a full brief, 3 MCP calls and the audit comparison passed."
+      "evidence": "14 CLI renderings, 5 metadata refusals including a full brief, 16 MCP calls and the audit comparison passed. Matched complete error and refusal replies for malformed metadata and unsafe integers, including a one-byte budget, untrusted recent notes and older pins."
     },
     {
       "id": "durable",
@@ -98,7 +98,7 @@
       "command": "node scripts/compare-versions.mjs",
       "expected": "Compare the same 20,000 notes to 0.5.1",
       "status": "passed",
-      "evidence": "Dense find median 24.815 to 11.787 ms. Wake median 14.352 to 10.896 ms. See docs/PERFORMANCE.md."
+      "evidence": "Dense find median 32.032 to 16.945 ms. Wake median 17.109 to 13.597 ms. Dense brief fell from 30.519 to 19.653 ms and selective brief rose from 5.565 to 9.338 ms. See docs/PERFORMANCE.md."
     },
     {
       "id": "bench-program",
@@ -112,14 +112,14 @@
       "command": "BASE_PATH=/relembra-blood site/build.sh",
       "expected": "Check the site with Blood 0.0.29 and Chromium",
       "status": "passed",
-      "evidence": "18/18. Both languages passed at 1440 and 375 pixels including invalid input. No console errors, CSP violations, layout shift or horizontal overflow."
+      "evidence": "18/18. Both languages passed at 1440 and 375 pixels including invalid input. No console errors, CSP violations or horizontal overflow. Layout shift was 0 on desktop and below 0.022 on mobile."
     },
     {
       "id": "complexity",
       "command": "cccc --no-cache --min 0 packages/store_sqlite3/c scripts site/tools",
       "expected": "Measure supported targets for pruning",
       "status": "passed",
-      "evidence": "cccc 1.8.0 analyzed 42 files. End-to-end checks cover ranking (81), find (41), guard (10), wake (39), brief validation (20) and redaction (105). Pruned isolated rendering and score checks and a redundant JSON assertion."
+      "evidence": "cccc 1.8.0 analyzed 42 files. End-to-end checks cover ranking (81), find (41), guard (10), wake (38), ranked rendering (20), brief validation (26), MCP dispatch (220) and redaction (105). Pruned redundant MCP calls, isolated rendering and score checks and a redundant JSON assertion."
     }
   ]
 }

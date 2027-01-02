@@ -182,10 +182,10 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 ## Performance and data compatibility
 
 On the same 20,000-note SQLite store, a search matching every note took
-11.79 ms at the median in 0.6.0, down from 24.82 ms in 0.5.1. Peak resident
-memory fell from 95.06 to 26.02 MB. Median `wake` time fell from 14.35 to
-10.90 ms. See the
-[measurements and reproduction steps](docs/PERFORMANCE.md).
+16.945 ms at the median in 0.6.0, down from 32.032 ms in 0.5.1. Peak resident
+memory fell from 95.093 to 26.034 MB. Median `wake` time fell from 17.109 to
+13.597 ms. Checking summary metadata added 3.773 ms to the selective brief.
+See the [measurements and reproduction steps](docs/PERFORMANCE.md).
 
 The native indexer and guard now share Unicode 17 tables. New and revised
 notes use the updated tokenizer. Opening an existing store preserves its
@@ -230,6 +230,14 @@ preloads [a fail-closed version adapter](scripts/upstream-version.ts) that
 substitutes only the expected Blood version in memory, using the native
 manifest. Changes to the upstream pin require review. The reference executable,
 test files, behavioral assertions and expected TypeScript version stay intact.
+Each CLI test file runs in an isolated Bun environment so help flags recorded
+by one file cannot change the command coverage check in another.
+
+The context comparison checks complete MCP replies, including failures. If
+SQLite returns an integer outside the JavaScript safe range, the tool refuses
+the request with `invalid-argument`. If rendering finds invalid revision
+metadata, the JSON-RPC response carries error `-32603` with code `internal`.
+Both cases leave the session available for subsequent requests.
 
 The upstream runner checks the executable's own version, the reference help URL
 and the native storage profile. It then exercises the same durable Store cases

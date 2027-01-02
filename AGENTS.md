@@ -10,6 +10,7 @@ For storage changes run both `python3 scripts/postgres-e2e.py` and
 Use TypeScript `v1.0.0-beta.23` for parity. Set `TS_ROOT` and `TS_BIN` as
 described in the README. Run `bun scripts/diff-conformance.ts` and
 `bun scripts/context-parity.ts` for indexing, guard or rendering changes.
+Compare complete MCP replies on success, refusal and JSON-RPC errors.
 Check generated Unicode tables with `bun scripts/unicode.ts` on Unicode 17.
 Use `BASE_PATH=/relembra-blood site/build.sh` for the separate Blood 0.0.29
 website. Refresh its release checksum, recordings and benchmarks together.

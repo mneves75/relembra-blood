@@ -51,8 +51,10 @@
   Rechecked the same fixture after replacing the tokenizer, preserving
   term lengths and using round-trip scores.
 - Measured 0.5.1 and 0.6.0 against the same 20,000 notes. Dense find used
-  26.018 MB at peak, down from 95.060 MB. Median wake fell from 14.352 to
-  10.896 ms. The macOS executable grew by 82,752 bytes.
+  26.034 MB at peak, down from 95.093 MB. Median wake fell from 17.109 to
+  13.597 ms. The macOS executable grew by 82,752 bytes. With a 1,024-byte
+  budget, selective briefs took 3.773 ms longer and dense briefs took
+  10.866 ms less at the median.
 - Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
   passed 282 cases on macOS. Linux passed all 283 CLI cases with Git 2.98.
   Blood also passed all 137 shared Store cases. Only the
@@ -62,6 +64,14 @@
 - Verified the brief at and beyond the entry limit with a malformed covering
   summary. Reproduced a carrier ordering difference and verified UTF-16 order
   in SQLite and PostgreSQL erasure records.
+- Replayed 16 MCP replies against TypeScript. Six differed on invalid metadata
+  before the fix. All 16 matched after routing ranked errors through the shared
+  mapper. Another 48 replies matched across four integer columns, including
+  rows skipped by the bounded read. PostgreSQL recovered in the same session.
+- Fixed two error paths that could mask invalid metadata. A one-byte
+  budget now gives the same error as TypeScript for all 16 replies. An
+  untrusted recent window now triggers a full read unless older trusted pins
+  suffice. Both cases failed on the previous binary.
 - Rechecked both Linux storage backends, the published Node and Bun package
   and the bilingual site. See [verification evidence](tests.json) and
   [measurement and upgrade notes](docs/PERFORMANCE.md).
