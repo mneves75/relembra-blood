@@ -181,6 +181,7 @@ int64_t rb_now_epoch_ms(void);
 void rb_format_iso_ms(int64_t ms, char *out, size_t cap);
 int rb_parse_iso_ms(const char *iso, int64_t *out_ms);
 uint32_t rb_utf8_decode(const unsigned char *s, size_t len, size_t *pos);
+int rb_id_compare(const char *a, const char *b);
 /* JS string.length uses UTF-16 units. JSON Schema counts Unicode scalars. */
 static inline size_t rb_string_length(const char *s, int utf16) {
     size_t n = 0;

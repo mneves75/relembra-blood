@@ -785,6 +785,9 @@ sys.exit(rc)
     ["id-pin-1", 10, 1, "agent", "Pinned alpha & <tag>"],
     ["id-norm-café", 5, 0, "agent", "Normal UTF-8 id"],
     ["id-norm-1", 5, 0, "agent", "Normal one"],
+    // UTF-16 orders the surrogate pair before U+E000, unlike UTF-8 byte order.
+    ["id-\uE000", 8, 0, "agent", "Private-use character"],
+    ["id-\u{1F600}", 8, 0, "agent", "Supplementary character"],
     ["id-unt-1", 99, 1, "untrusted", "Untrusted pinned goes last"],
     ["id-a&b", 7, 0, "agent", "Escaped id row"],
   ] as const;
@@ -794,6 +797,10 @@ sys.exit(rc)
     must(run("sqlite3", [join(wTs, "relembra.db"), sql]).status === 0, `seed ${id} failed`);
   }
   must(run("cp", ["-R", wTs, wBl]).status === 0, "copy wake store failed");
+  const expectedPending = run(tsBin, ["pending", "--json"], { env: wTsEnv });
+  const actualPending = run(bloodBin, ["pending", "--json"], { env: wBlEnv });
+  must(expectedPending.status === 0 && actualPending.status === 0, "pending lookup failed");
+  must(actualPending.stdout === expectedPending.stdout, "pending id tie-break differs from TypeScript");
   for (const bud of [14, 15, 35, 80, 84, 150, 260, 420, 700, 9500]) {
     const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wTsEnv });
     const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wBlEnv });

@@ -1039,7 +1039,7 @@ typedef struct {
 static int better(const Ranked *a, const Ranked *b) {
     if (a->score != b->score) return a->score > b->score;
     if (a->doc->seq != b->doc->seq) return a->doc->seq > b->doc->seq;
-    return strcmp(a->id, b->id) < 0;
+    return rb_id_compare(a->id, b->id) < 0;
 }
 
 /* A heap lets us stop at the requested live prefix without sorting full memory rows.
@@ -2830,7 +2830,7 @@ int64_t rb_sqlite_cli_summarize(const char *path, const char *scope, const char 
        memory also count as duplicates. Both cases must fail before writing. */
     for (size_t i = 0; i < ni; i++) {
         for (size_t j = i + 1; j < ni; j++) {
-            if (strcmp(srs[i].memory_id, srs[j].memory_id) > 0) {
+            if (rb_id_compare(srs[i].memory_id, srs[j].memory_id) > 0) {
                 SourceRev t = srs[i]; srs[i] = srs[j]; srs[j] = t;
             }
         }

@@ -15,14 +15,20 @@
     "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')")
 #define CTX_PG_COVERAGE CTX_COVERAGE(CTX_PG_TIER, "jsonb_array_elements(sm.sources::jsonb) j", \
     "j->>'memoryId'", "(j->>'revision')::bigint")
-#define CTX_PENDING \
+/* Compare ids as UTF-16 before LIMIT. PostgreSQL's database locale may
+   otherwise affect even ASCII punctuation. Preserve prefix ordering. */
+#define CTX_SQLITE_ID "m.id COLLATE rb_id"
+#define CTX_PG_ID "ARRAY(SELECT CASE WHEN ascii(ch) BETWEEN 57344 AND 65535 THEN ascii(ch)+1114112 " \
+    "ELSE ascii(ch) END FROM unnest(string_to_array(m.id,NULL)) AS chars(ch))"
+#define CTX_PENDING(id_order) \
     "SELECT m.id,m.scope,m.seq,m.pinned,m.noted_at,m.revision_number,m.text,m.revised_at," \
     "m.provenance,m.status,m.superseded_by,m.sources,m.origin FROM live m " \
     "WHERE NOT m.pinned AND m.sources IS NULL AND m.id NOT IN (SELECT id FROM covered) " \
-    "ORDER BY m.seq,m.id DESC LIMIT ?2"
+    "ORDER BY m.seq," id_order " DESC LIMIT ?2"
 
 static int prepare_pending(RbDb *db, RbStmt **stmt) {
-    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_PENDING : CTX_SQLITE_COVERAGE CTX_PENDING;
+    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_PENDING(CTX_PG_ID)
+                             : CTX_SQLITE_COVERAGE CTX_PENDING(CTX_SQLITE_ID);
     return rb_prepare(db, sql, stmt);
 }
 
@@ -33,7 +39,7 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
 #define CTX_INVALID(bytes) \
     bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
     "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000"
-#define CTX_WAKE(tier_of, bytes) \
+#define CTX_WAKE(tier_of, bytes, id_order) \
     ", recent AS (SELECT m.id,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
     "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
     "cutoff AS (SELECT min(seq) AS oldest FROM recent WHERE tier>0 AND " \
@@ -43,7 +49,7 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "ORDER BY CASE WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
     "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
-    "m.seq DESC,m.id ASC LIMIT ?2"
+    "m.seq DESC," id_order " ASC LIMIT ?2"
 
 static int context_metadata(const char *id, const char *scope, int64_t rev, int64_t at) {
     return id && *id && strlen(id) <= 128 && scope && *scope && strlen(scope) <= RB_MAX_SCOPE_BYTES &&
@@ -77,8 +83,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
         return pinned_json && pinned_json->oom ? RB_ERR_IO : RB_OK;
     }
     RbStmt *s = NULL;
-    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)")
-                             : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, "length(CAST(m.id AS BLOB))");
+    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID)
+                             : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, "length(CAST(m.id AS BLOB))", CTX_SQLITE_ID);
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */
@@ -117,20 +123,20 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
 
 /* A brief also includes unranked summaries that mention a ranked revision.
    Bind one JSON list to stay below both engines' statement parameter limits. */
-#define CTX_SUMMARIES(tier, source, id, rev) \
+#define CTX_SUMMARIES(tier, source, id, rev, id_order) \
     " SELECT m.id,m.scope,m.revision_number,m.revised_at," tier("m") " AS tier,m.text " \
     "FROM memories m WHERE m.scope IN (?1,?2) AND m.status='live' AND m.sources IS NOT NULL " \
     "AND m.id NOT IN (SELECT id FROM ranked) AND EXISTS (SELECT 1 FROM " source \
     " JOIN ranked r ON r.id=" id " AND r.rev=" rev ") " \
-    "ORDER BY CASE WHEN " tier("m") "=0 THEN 1 ELSE 0 END,m.seq DESC,m.id ASC"
+    "ORDER BY CASE WHEN " tier("m") "=0 THEN 1 ELSE 0 END,m.seq DESC," id_order " ASC"
 
 static int brief_summaries(RbDb *db, char **scopes, size_t ns, Hit *hits, size_t n,
                            SBuf *xml, size_t end, IdList *ids) {
     const char *sql = db->pg ?
         "WITH ranked(id,rev) AS (SELECT j->>0,(j->>1)::bigint FROM jsonb_array_elements(?3::jsonb) j)"
-        CTX_SUMMARIES(CTX_PG_TIER, "jsonb_array_elements(m.sources::jsonb) j", "j->>'memoryId'", "(j->>'revision')::bigint")
+        CTX_SUMMARIES(CTX_PG_TIER, "jsonb_array_elements(m.sources::jsonb) j", "j->>'memoryId'", "(j->>'revision')::bigint", CTX_PG_ID)
       : "WITH ranked(id,rev) AS MATERIALIZED (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?3))"
-        CTX_SUMMARIES(CTX_SQLITE_TIER, "json_each(m.sources) j", "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')");
+        CTX_SUMMARIES(CTX_SQLITE_TIER, "json_each(m.sources) j", "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')", CTX_SQLITE_ID);
     RbStmt *s = NULL;
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     SBuf ranked; rb_sb_init(&ranked);

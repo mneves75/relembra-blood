@@ -11,6 +11,25 @@ const char *rb_store_label(const char *path) {
     return rb_backend() == RB_POSTGRES ? "postgres" : path;
 }
 
+/* JavaScript compares UTF-16 code units. In UTF-8, only the leading bytes
+   EE and EF (U+E000..U+FFFF) need moving past supplementary characters.
+   The first differing byte decides, including within a shared prefix. */
+static int id_byte(unsigned char c) {
+    return c == 0xee || c == 0xef ? c + 7 : c;
+}
+
+static int id_order(void *unused, int na, const void *a, int nb, const void *b) {
+    (void)unused;
+    const unsigned char *x = a, *y = b;
+    for (int i = 0; i < na && i < nb; i++)
+        if (x[i] != y[i]) return id_byte(x[i]) - id_byte(y[i]);
+    return na - nb;
+}
+
+int rb_id_compare(const char *a, const char *b) {
+    return id_order(NULL, (int)strlen(a), a, (int)strlen(b), b);
+}
+
 static int open_store(const char *path, int init, int timeout, int *fallback, int diagnostic,
                       RbDb **out, const char **rule, const char **msg) {
     *out = NULL;
@@ -22,6 +41,10 @@ static int open_store(const char *path, int init, int timeout, int *fallback, in
         case RB_LOCAL:
             rc = timeout ? rb_local_read(path, timeout, &db->local, fallback, diagnostic)
                          : rb_open_hardened_db(path, init, &db->local, rule, msg);
+            if (rc == RB_OK && sqlite3_create_collation(db->local, "rb_id", SQLITE_UTF8, NULL, id_order) != SQLITE_OK) {
+                sqlite3_close(db->local);
+                rc = RB_ERR_SQLITE;
+            }
             break;
         case RB_POSTGRES:
             rc = rb_pg_open(db, init, diagnostic);
