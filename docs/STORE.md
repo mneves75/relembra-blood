@@ -1,6 +1,6 @@
 # Native storage for applications
 
-Use `openBloodStore` from `relembra/blood` with Blood 0.6.0 and
+Use `openBloodStore` from `relembra/blood` with Blood 0.6.1 and
 [the TypeScript 1.0.0-beta.23 host](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23).
 The binding is the supported JavaScript API. Its private pipe protocol can change
 with the two packages. The npm package does not ship a copy of the executable.
@@ -38,6 +38,12 @@ The existing MCP and command entry points do not cross this pipe.
    Backup refuses occupied destinations and unresolved redactions. PostgreSQL
    removes application-visible copies. Physical page cleanup, logs, backups
    and replicas follow the database operator's retention policy.
+
+For each indexed document, the PostgreSQL writer binds both posting lists
+to one statement inside the same transaction as the event, the document
+and the scope totals. A rejected posting rolls back the whole write.
+SQLite reuses the document's scope and position bindings for every term.
+The persisted term rows and schema versions stay the same.
 
 A handle uses one process and a single outstanding pipe request. An individual
 request can be at most 64 MiB. The host stops a child that does not reply within

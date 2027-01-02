@@ -72,6 +72,43 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC," id_order " ASC LIMIT ?2"
 
+/* With no summaries, every trusted note is uncovered. Rank keys only,
+   keeping older pins and every tie at the cutoff. A summary or suspect
+   integer anywhere in the scope sorts ahead of all keys and sends the
+   whole read through the coverage and conversion rules above. */
+#define CTX_EXCEPTION "m.sources IS NOT NULL OR " CTX_INVALID(CTX_SQLITE_BYTES) \
+    " OR " CTX_ROW_OVERFLOW " OR " CTX_OVERFLOW("m.position")
+static const char *sqlite_wake_keys =
+    "WITH recent AS (SELECT m.seq," CTX_SQLITE_TIER("m") " AS tier FROM memories m "
+    "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), "
+    "cutoff AS (SELECT min(seq) AS oldest FROM recent WHERE tier>0 HAVING count(*)>=?2), "
+    "keys AS (SELECT m.position,m.seq,m.id,CASE WHEN " CTX_EXCEPTION " THEN 2 "
+    "WHEN " CTX_SQLITE_TIER("m") "=0 THEN -1 ELSE m.pinned=1 END AS priority FROM memories m "
+    "WHERE m.scope=?1 AND m.status='live' AND (m.pinned=1 OR m.seq>=coalesce((SELECT oldest FROM cutoff),"
+    "-9223372036854775808) OR " CTX_EXCEPTION ") ORDER BY priority DESC,seq DESC,id COLLATE rb_id LIMIT ?2) "
+    "SELECT m.id,m.scope,m.revision_number,m.revised_at,CASE WHEN k.priority=2 THEN 0 ELSE "
+    CTX_SQLITE_TIER("m") " END,m.text,m.pinned=1,k.priority=2 FROM keys k CROSS JOIN memories m "
+    "ON m.position=k.position ORDER BY k.priority DESC,k.seq DESC,k.id COLLATE rb_id";
+
+static int start_wake(RbDb *db, const char *scope, int64_t entries, RbStmt **s) {
+    const char *sql = db->pg
+        ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID, "false", "false")
+        : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, CTX_SQLITE_BYTES, CTX_SQLITE_ID,
+                                      CTX_WAKE_OVERFLOW, CTX_ROW_OVERFLOW " OR " CTX_OVERFLOW("m.position"));
+    if (!db->pg) {
+        if (rb_prepare(db, sqlite_wake_keys, s)) return SQLITE_ERROR;
+        rb_bind_text(*s, 1, scope);
+        rb_bind_int(*s, 2, entries);
+        int step = rb_step(*s);
+        if (step != SQLITE_ROW || !rb_int(*s, 7)) return step;
+        rb_finalize(*s);
+    }
+    if (rb_prepare(db, sql, s)) return SQLITE_ERROR;
+    rb_bind_text(*s, 1, scope);
+    rb_bind_int(*s, 2, entries);
+    return rb_step(*s);
+}
+
 static const char *context_tier(int64_t tier) {
     return tier == 2 ? "owner" : tier == 1 ? "agent" : "untrusted";
 }
@@ -97,18 +134,12 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     /* The reference validates candidates before deciding if the frame fits. */
     const int64_t room = budget_bytes > frame ? budget_bytes - frame : 0;
     RbStmt *s = NULL;
-    const char *sql = db->pg
-        ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID, "false", "false")
-        : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, CTX_SQLITE_BYTES, CTX_SQLITE_ID,
-                                      CTX_WAKE_OVERFLOW, CTX_ROW_OVERFLOW " OR " CTX_OVERFLOW("m.position"));
-    if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
-    rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */
-    rb_bind_int(s, 2, room / 16 + 1);
+    int step = start_wake(db, scope, room / 16 + 1, &s);
     size_t end = strlen("<wake>\n") + (size_t)room;
     int index_only = 0, rc = RB_OK;
     rb_sb_puts(xml, "<wake>\n");
-    while (rb_step(s) == SQLITE_ROW) {
+    for (; step == SQLITE_ROW; step = rb_step(s)) {
         if (rb_int(s, 7)) { rc = RB_ERR_ARG; break; }
         const char *id = rb_text(s, 0), *sc = rb_text(s, 1);
         int64_t rev = rb_int(s, 2), at = rb_int(s, 3), tier = rb_int(s, 4);
@@ -161,9 +192,9 @@ static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *m
     rb_bind_text(s, 1, scopes[0]); rb_bind_text(s, 2, scopes[ns-1]);
     int invalid = 0, fallback = 0, unsafe = 0;
     while (rb_step(s) == SQLITE_ROW) {
-        int hit = matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 0))].used;
+        int hit = matched->slots[pos_hash_idx(matched, rb_int(s, 0))] != 0;
         int summary = rb_int(s, 2);
-        int covers = !rb_is_null(s, 3) && matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 3))].used;
+        int covers = !rb_is_null(s, 3) && matched->slots[pos_hash_idx(matched, rb_int(s, 3))] != 0;
         /* The TS driver converts every summary on a short result. A bad
            match or a bad summary at the limit makes it read all live rows. */
         if (rb_int(s, 4)) {

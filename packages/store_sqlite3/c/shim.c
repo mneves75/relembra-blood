@@ -36,7 +36,10 @@ void rb_sb_i64(SBuf *b, int64_t v) {
 
 void rb_sb_json_esc(SBuf *b, const char *s) {
     if (!s) return;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    const unsigned char *p = (const unsigned char *)s, *plain = p;
+    for (; *p; p++) {
+        if (*p >= 0x20 && *p != '"' && *p != '\\') continue;
+        if (p != plain) rb_sb_putn(b, (const char *)plain, (size_t)(p - plain));
         if (*p == '"') rb_sb_puts(b, "\\\"");
         else if (*p == '\\') rb_sb_puts(b, "\\\\");
         else if (*p == '\n') rb_sb_puts(b, "\\n");
@@ -44,14 +47,14 @@ void rb_sb_json_esc(SBuf *b, const char *s) {
         else if (*p == '\t') rb_sb_puts(b, "\\t");
         else if (*p == '\b') rb_sb_puts(b, "\\b");
         else if (*p == '\f') rb_sb_puts(b, "\\f");
-        else if (*p < 0x20) {
+        else {
             char tmp[8];
             snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
             rb_sb_puts(b, tmp);
-        } else {
-            rb_sb_putc(b, (char)*p);
         }
+        plain = p + 1;
     }
+    if (p != plain) rb_sb_putn(b, (const char *)plain, (size_t)(p - plain));
 }
 
 void rb_sb_json_str(SBuf *b, const char *s) {
@@ -913,23 +916,64 @@ int rb_run_wal_scrub_and_vacuum(sqlite3 *db, const char *path, int *out_swapped)
 
 /* ---- Tokenizer & BM25 ranking ---- */
 
-static const char *STOP_WORDS[] = {
-    "a", "o", "e", "de", "da", "do", "das", "dos", "em", "no", "na", "nos", "nas",
-    "um", "uma", "uns", "umas", "para", "por", "com", "sem", "que", "se", "ao", "aos",
-    "as", "os", "ou", "mas", "como", "mais", "muito", "ja", "nao", "sim", "seu", "sua",
-    "seus", "suas", "ele", "ela", "eles", "elas", "isso", "esse", "essa", "este", "esta",
-    "foi", "ser", "sao", "tem", "ter", "pra", "pro", "pela", "pelo", "pelas", "pelos",
-    "the", "an", "and", "or", "of", "to", "in", "on", "at", "for", "with", "without",
-    "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these",
-    "those", "by", "from", "not", "yes", "does", "did", NULL
-};
-
 static int rb_is_stop_word(const char *tok) {
-    for (int i = 0; STOP_WORDS[i]; i++) if (strcmp(tok, STOP_WORDS[i]) == 0) return 1;
+    static const char *const words[] = {
+        "a", "an", "and", "ao", "aos", "are", "as", "at", "be", "been", "by",
+        "com", "como", "da", "das", "de", "did", "do", "does", "dos", "e", "ela",
+        "elas", "ele", "eles", "em", "essa", "esse", "esta", "este", "foi", "for", "from",
+        "in", "is", "isso", "it", "its", "ja", "mais", "mas", "muito", "na", "nao",
+        "nas", "no", "nos", "not", "o", "of", "on", "or", "os", "ou", "para",
+        "pela", "pelas", "pelo", "pelos", "por", "pra", "pro", "que", "sao", "se", "sem",
+        "ser", "seu", "seus", "sim", "sua", "suas", "tem", "ter", "that", "the", "these",
+        "this", "those", "to", "um", "uma", "umas", "uns", "was", "were", "with", "without",
+        "yes",
+    };
+    size_t lo = 0, hi = sizeof(words) / sizeof(*words);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int cmp = strcmp(tok, words[mid]);
+        if (!cmp) return 1;
+        if (cmp < 0) hi = mid;
+        else lo = mid + 1;
+    }
     return 0;
 }
 
 #include "terms.h"
+
+/* libpq sends a command and waits for a reply at each step. Send both
+   posting lists as one bound value within the caller's transaction. */
+static int pg_insert_postings(RbDb *db, const char *scope, int64_t position,
+                              const TermCount *exact, size_t ne, const TermCount *stems, size_t ns) {
+    if (!ne && !ns) return RB_OK;
+    SBuf rows = {0};
+    rb_sb_putc(&rows, '[');
+    for (int form = 0; form < 2; form++) {
+        const TermCount *terms = form ? stems : exact;
+        size_t n = form ? ns : ne;
+        for (size_t i = 0; i < n; i++) {
+            if (rows.len > 1) rb_sb_putc(&rows, ',');
+            rb_sb_puts(&rows, form ? "[1," : "[0,");
+            rb_sb_json_str(&rows, terms[i].term);
+            rb_sb_putc(&rows, ','); rb_sb_i64(&rows, terms[i].all);
+            rb_sb_putc(&rows, ','); rb_sb_i64(&rows, terms[i].kept);
+            rb_sb_putc(&rows, ']');
+        }
+    }
+    rb_sb_putc(&rows, ']');
+    if (rows.oom) { rb_sb_free(&rows); return RB_ERR_IO; }
+    char pos[32];
+    snprintf(pos, sizeof(pos), "%lld", (long long)position);
+    const char *params[] = {scope, pos, rows.data};
+    PGresult *result = rb_pg_query(db,
+        "INSERT INTO term_postings (scope,form,term,position,count_all,count_kept) "
+        "SELECT $1::text,(v->>0)::smallint,v->>1,$2::bigint,(v->>2)::integer,(v->>3)::integer "
+        "FROM jsonb_array_elements($3::jsonb) AS postings(v)", 3, params);
+    rb_sb_free(&rows);
+    if (!result) return db->error;
+    rb_pg_clear(db, result);
+    return RB_OK;
+}
 
 int rb_index_memory_terms(RbDb *db, int64_t position, const char *memory_id,
                           const char *scope, int64_t seq, const char *text) {
@@ -948,20 +992,25 @@ int rb_index_memory_terms(RbDb *db, int64_t position, const char *memory_id,
     rc = rb_step(s); rb_finalize(s);
     if (rc != SQLITE_DONE) { free(exact); free(stems); return RB_ERR_SQLITE; }
 
-    if (rb_prepare(db, "INSERT INTO term_postings (scope, form, term, position, count_all, count_kept) VALUES (?, ?, ?, ?, ?, ?)", &s) != SQLITE_OK) { free(exact); free(stems); return RB_ERR_SQLITE; }
-    for (size_t i = 0; i < ne; i++) {
-        rb_reset(s);
-        rb_bind_text(s, 1, scope); rb_bind_int(s, 2, 0);
-        rb_bind_text(s, 3, exact[i].term); rb_bind_int(s, 4, position);
-        rb_bind_int(s, 5, exact[i].all); rb_bind_int(s, 6, exact[i].kept);
-        if (rb_step(s) != SQLITE_DONE) { rb_finalize(s); free(exact); free(stems); return RB_ERR_SQLITE; }
+    if (db->pg) {
+        rc = pg_insert_postings(db, scope, position, exact, ne, stems, ns);
+        free(exact); free(stems);
+        return rc;
     }
-    for (size_t i = 0; i < ns; i++) {
-        rb_reset(s);
-        rb_bind_text(s, 1, scope); rb_bind_int(s, 2, 1);
-        rb_bind_text(s, 3, stems[i].term); rb_bind_int(s, 4, position);
-        rb_bind_int(s, 5, stems[i].all); rb_bind_int(s, 6, stems[i].kept);
-        if (rb_step(s) != SQLITE_DONE) { rb_finalize(s); free(exact); free(stems); return RB_ERR_SQLITE; }
+    if (rb_prepare(db, "INSERT INTO term_postings (scope, form, term, position, count_all, count_kept) VALUES (?, ?, ?, ?, ?, ?)", &s) != SQLITE_OK) { free(exact); free(stems); return RB_ERR_SQLITE; }
+    rb_bind_text(s, 1, scope);
+    rb_bind_int(s, 4, position);
+    for (int form = 0; form < 2; form++) {
+        TermCount *counts = form ? stems : exact;
+        size_t n = form ? ns : ne;
+        rb_bind_int(s, 2, form);
+        for (size_t i = 0; i < n; i++) {
+            rb_bind_text(s, 3, counts[i].term);
+            rb_bind_int(s, 5, counts[i].all);
+            rb_bind_int(s, 6, counts[i].kept);
+            if (rb_step(s) != SQLITE_DONE) { rb_finalize(s); free(exact); free(stems); return RB_ERR_SQLITE; }
+            rb_reset(s);
+        }
     }
     rb_finalize(s); free(exact); free(stems);
     return RB_OK;
@@ -1031,9 +1080,7 @@ typedef struct {
     int64_t pos, seq;
     size_t id_offset;
     int length;
-    unsigned char used, invalid_doc, missing_doc;
-    /* Exact matches win over stems. A negative count denotes a stem-only match. */
-    int frequency[RB_MAX_QUERY_TERMS];
+    unsigned char invalid_doc, missing_doc;
 } PosAcc;
 
 typedef struct {
@@ -1060,19 +1107,41 @@ static void sift_rank(Ranked *heap, size_t n, size_t i) {
     }
 }
 
-static size_t pos_hash_idx(PosAcc *tab, size_t cap, int64_t pos) {
-    uint64_t h = (uint64_t)pos * 11400714819323198485ULL;
-    size_t idx = (size_t)(h & (cap - 1));
-    while (tab[idx].used && tab[idx].pos != pos) idx = (idx + 1) & (cap - 1);
-    return idx;
-}
-
+/* Keep documents in first-posting order. The hash table holds one-based
+   indices so growth never copies empty slots or a maximum-width score row. */
 typedef struct {
-    PosAcc *tab;
-    size_t cap, count;
+    PosAcc *docs;
+    size_t *slots;
+    size_t cap, count, width;
+    int *frequencies;
     SBuf ids;
     int invalid_docs;
 } Positions;
+
+static size_t pos_hash_idx(const Positions *p, int64_t pos) {
+    uint64_t h = (uint64_t)pos * 11400714819323198485ULL;
+    size_t idx = (size_t)(h & (p->cap - 1));
+    while (p->slots[idx] && p->docs[p->slots[idx] - 1].pos != pos) idx = (idx + 1) & (p->cap - 1);
+    return idx;
+}
+
+static int grow_positions(Positions *p) {
+    size_t rows = p->cap ? p->cap : 32;
+    if (rows > SIZE_MAX / sizeof(*p->docs) || rows > SIZE_MAX / p->width / sizeof(int)) return 0;
+    PosAcc *docs = realloc(p->docs, rows * sizeof(*docs));
+    if (!docs) return 0;
+    p->docs = docs;
+    int *freq = realloc(p->frequencies, rows * p->width * sizeof(*freq));
+    if (!freq) return 0;
+    p->frequencies = freq;
+    size_t *slots = calloc(2 * rows, sizeof(*slots));
+    if (!slots) return 0;
+    free(p->slots);
+    p->slots = slots;
+    p->cap = 2 * rows;
+    for (size_t i = 0; i < p->count; i++) slots[pos_hash_idx(p, docs[i].pos)] = i + 1;
+    return 1;
+}
 
 static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *matched, int full);
 
@@ -1084,20 +1153,16 @@ static int unsafe_integer(int64_t value) {
 }
 
 static PosAcc *posting(Positions *p, RbStmt *s, int64_t pos, int sqlite) {
-    size_t i = p->cap ? pos_hash_idx(p->tab, p->cap, pos) : 0;
-    if (p->cap && p->tab[i].used) return p->tab + i;
-    if (p->count >= p->cap / 2) {
-        size_t cap = p->cap ? p->cap * 2 : 64;
-        PosAcc *tab = calloc(cap, sizeof(*tab));
-        if (!tab) return NULL;
-        for (size_t j = 0; j < p->cap; j++) {
-            if (p->tab[j].used) tab[pos_hash_idx(tab, cap, p->tab[j].pos)] = p->tab[j];
-        }
-        free(p->tab); p->tab = tab; p->cap = cap;
-        i = pos_hash_idx(tab, cap, pos);
+    size_t i = p->cap ? pos_hash_idx(p, pos) : 0;
+    if (p->cap && p->slots[i]) return p->docs + p->slots[i] - 1;
+    if (p->count == p->cap / 2) {
+        if (!grow_positions(p)) return NULL;
+        i = pos_hash_idx(p, pos);
     }
-    PosAcc *a = p->tab + i;
-    a->used = 1;
+    p->slots[i] = p->count + 1;
+    PosAcc *a = p->docs + p->count;
+    memset(p->frequencies + p->count * p->width, 0, p->width * sizeof(int));
+    a->invalid_doc = 0;
     a->pos = pos;
     a->seq = rb_int(s, 2);
     int64_t length = rb_int(s, 3);
@@ -1180,10 +1245,11 @@ static int context_metadata(const char *id, const char *scope, int64_t rev, int6
     return RB_OK;
 }
 
-static double posting_score(const PosAcc *a, size_t nq, double idf[][RB_MAX_QUERY_TERMS], double norm) {
+static double posting_score(const Positions *p, const PosAcc *a, double idf[][RB_MAX_QUERY_TERMS], double norm) {
     double score = 0.0;
-    for (size_t t = 0; t < nq; t++) {
-        int f = a->frequency[t];
+    const int *freq = p->frequencies + (a - p->docs) * p->width;
+    for (size_t t = 0; t < p->width; t++) {
+        int f = freq[t];
         if (!f) continue;
         double tf = abs(f);
         double weight = f > 0 ? 1.0 : RB_BM25_STEM_W;
@@ -1216,15 +1282,10 @@ static void keep_score(Score *heap, size_t *n, size_t cap, Score next) {
     heap[i] = next;
 }
 
-static int posting_order(const void *lhs, const void *rhs) {
-    size_t a = ((const Score *)lhs)->doc->id_offset, b = ((const Score *)rhs)->doc->id_offset;
-    return (a > b) - (a < b);
-}
-
 /* A join reads more document metadata than the reference's batched search.
    Only on a damaged index, replay its two score cutoffs to decide whether
    the SQLite driver would have encountered an unrepresentable integer. */
-static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
+static int check_doc_reads(const Positions *p, size_t limit,
                            double idf[][RB_MAX_QUERY_TERMS], double avg) {
     if (!limit || p->count <= 32 || limit >= (p->count + 1) / 2) return RB_ERR_ARG;
     Score *rows = calloc(p->count, sizeof(*rows)), *batch = calloc(p->count, sizeof(*batch));
@@ -1232,12 +1293,11 @@ static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
     int rc = RB_ERR_IO;
     if (!rows || !batch || !hits) goto done;
     double minimum = RB_BM25_K1 * (1.0 - RB_BM25_B + RB_BM25_B / avg);
-    size_t count = 0, kept = 0;
-    for (size_t i = 0; i < p->cap; i++) {
-        const PosAcc *a = &p->tab[i];
-        if (a->used) rows[count++] = (Score){a, posting_score(a, nq, idf, minimum)};
+    size_t count = p->count, kept = 0;
+    for (size_t i = 0; i < count; i++) {
+        const PosAcc *a = p->docs + i;
+        rows[i] = (Score){a, posting_score(p, a, idf, minimum)};
     }
-    qsort(rows, count, sizeof(*rows), posting_order);
     rc = RB_ERR_ARG;
     size_t first = limit < 16 ? 32 : 2 * limit;
     for (int round = 0; round < 3; round++) {
@@ -1258,13 +1318,12 @@ static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
             if (a->invalid_doc) goto done;
             if (a->missing_doc) continue;
             double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
-            double score = posting_score(a, nq, idf, norm);
+            double score = posting_score(p, a, idf, norm);
             if (score > 0) keep_score(hits, &kept, limit, (Score){a, score});
         }
         /* Mark this batch before evaluating the remaining bounds. */
         for (size_t i = 0; i < n; i++) {
-            Score *seen = bsearch(&batch[i], rows, count, sizeof(*rows), posting_order);
-            if (seen) seen->value = -1;
+            rows[batch[i].doc - p->docs].value = -1;
         }
     }
 done:
@@ -1284,7 +1343,9 @@ static int collect_postings(RbDb *db, RbStmt *s, Positions *p, size_t term, int 
         PosAcc *a = posting(p, s, pos, !db->pg);
         if (!a) return RB_ERR_IO;
         int32_t count = (int32_t)f;
-        if (count > 0 && !a->frequency[term]) a->frequency[term] = form ? -count : count;
+        /* Exact matches precede and override stems. */
+        int *fslot = p->frequencies + (a - p->docs) * p->width + term;
+        if (count > 0 && !*fslot) *fslot = form ? -count : count;
     }
     return db->error;
 }
@@ -1307,7 +1368,7 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
         if (keep_stops || terms[i].kept) terms[nq++] = terms[i];
 
     int rc = RB_OK;
-    Positions p = {0};
+    Positions p = {.width = nq};
     SBuf ph = {0}, sql = {0};
     RbStmt *s = NULL;
     Ranked *heap = NULL;
@@ -1361,17 +1422,17 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
     }
     if (!p.count) goto done;
     if (p.invalid_docs) {
-        rc = check_doc_reads(&p, limit > 0 ? (size_t)limit : 0, nq, idf, avg);
+        rc = check_doc_reads(&p, limit > 0 ? (size_t)limit : 0, idf, avg);
         if (rc != RB_OK) goto done;
     }
     heap = calloc(p.count, sizeof(*heap));
     if (!heap) { rc = RB_ERR_IO; goto done; }
     size_t n = 0;
-    for (size_t i = 0; i < p.cap; i++) {
-        const PosAcc *a = p.tab + i;
-        if (!a->used || a->invalid_doc || a->missing_doc) continue;
+    for (size_t i = 0; i < p.count; i++) {
+        const PosAcc *a = p.docs + i;
+        if (a->invalid_doc || a->missing_doc) continue;
         double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
-        double score = posting_score(a, nq, idf, norm);
+        double score = posting_score(&p, a, idf, norm);
         if (score > 0) heap[n++] = (Ranked){a, p.ids.data + a->id_offset, score};
     }
     if (brief && n) {
@@ -1381,7 +1442,7 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
     rc = load_ranked(db, scopes, nscopes, heap, n, limit, out_hits, out_n);
 done:
     rb_finalize(s); rb_sb_free(&sql); rb_sb_free(&ph);
-    free(terms); free(p.tab); rb_sb_free(&p.ids); free(heap);
+    free(terms); free(p.slots); free(p.docs); free(p.frequencies); rb_sb_free(&p.ids); free(heap);
     return db->error ? db->error : rc;
 }
 

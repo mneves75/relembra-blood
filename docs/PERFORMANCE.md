@@ -1,6 +1,146 @@
-# Relembra Blood 0.6.0 performance and compatibility
+# Relembra Blood performance and compatibility
 
-## Reproducing the comparison
+## 0.6.1 against 0.6.0
+
+The macOS arm64 executables ran on an 18-core Apple M5 Pro with 64 GiB
+of RAM. The [artifact hashes](../tests.json) identify the published
+0.6.0 binary, the 0.6.1 build and the TypeScript 1.0.0-beta.23 reference.
+The [paired comparison](../scripts/compare-versions.mjs) checks both
+versions' complete JSON against TypeScript on the same 20,000 SQLite
+notes before timing. It alternates executables, discards two warm-ups
+per version and measures 30 new processes per command and version.
+RSS is the median of five separate peak readings from `/usr/bin/time -l`.
+
+### First paired run
+
+| Command | 0.6.0 median / p95 (ms) | 0.6.1 median / p95 (ms) | Peak resident MB, old → new |
+| --- | ---: | ---: | ---: |
+| `find harbor` | 4.430 / 4.774 | 4.274 / 4.633 | 3.654 → 3.555 |
+| `find memory` | 12.203 / 15.010 | 9.647 / 10.753 | 26.001 → 7.684 |
+| `find "memory entry harbor"` | 19.570 / 21.107 | 14.759 / 16.297 | 26.526 → 8.552 |
+| `wake` | 43.936 / 102.491 | 29.838 / 82.879 | 9.667 → 8.897 |
+| `brief harbor --budget 1024` | 13.705 / 19.073 | 13.478 / 18.013 | 8.716 → 8.602 |
+| `brief memory --budget 1024` | 17.435 / 18.401 | 14.840 / 15.538 | 29.721 → 11.354 |
+
+The host was shared. Load averages during the subsequent interleaved
+CLI and MCP comparison ranged from 31 to 82, reaching 140 by the end
+of the PostgreSQL measurements. Both builds paid for scheduling delays.
+Compare within a row. Absolute times from older releases on a quieter
+machine are poor controls. In particular, separate B2 invocations gave
+0.079 → 0.106 ms for warm selective search. A 300-call MCP comparison on
+the same workload gave 1.270 → 1.259 ms, including the pipe and client.
+Neither establishes a general speedup for selective queries.
+
+PostgreSQL 18.7 ran on a private Unix socket. Two persistent MCP processes
+wrote identical text in separate schemas, alternating first writer per pair.
+After ten warm-ups, 100 writes per case gave the following round trips.
+Both stores had 8,580 posting rows with identical counts by form, term
+and frequency. No remote network delay is included.
+
+| Words in a note | 0.6.0 median / p95 (ms) | 0.6.1 median / p95 (ms) |
+| ---: | ---: | ---: |
+| 1 | 15.083 / 93.119 | 14.931 / 102.830 |
+| 6 | 23.306 / 138.810 | 14.899 / 90.111 |
+| 32 | 36.999 / 147.881 | 16.754 / 64.024 |
+
+### Repeat under a different load
+
+The same binaries and inputs ran again under the same exclusive benchmark
+lock. The one-minute load average ranged from 37 to 63 during this run.
+
+| Command | 0.6.0 median / p95 (ms) | 0.6.1 median / p95 (ms) | Peak resident MB, old → new |
+| --- | ---: | ---: | ---: |
+| `find harbor` | 11.395 / 14.374 | 10.719 / 13.631 | 3.703 → 3.621 |
+| `find memory` | 20.348 / 25.636 | 15.788 / 18.981 | 26.051 → 7.733 |
+| `find "memory entry harbor"` | 23.018 / 27.023 | 17.755 / 21.114 | 26.083 → 8.176 |
+| `wake` | 20.308 / 24.236 | 15.246 / 16.880 | 9.716 → 8.897 |
+| `brief harbor --budget 1024` | 14.338 / 16.873 | 14.417 / 16.630 | 8.815 → 8.684 |
+| `brief memory --budget 1024` | 28.225 / 31.916 | 23.492 / 26.249 | 29.786 → 11.698 |
+
+To separate CPU work from scheduling delays, an additional 24 alternating
+pairs measured each child's user plus system time with `getrusage` after
+two warm-ups, checking identical output. Median CPU time fell from 20.379
+to 13.739 ms for dense search and from 24.930 to 18.900 ms for wake.
+The arithmetic, sorting and lookups use one thread per request.
+
+| Median time (ms), 0.6.0 → 0.6.1 | First run | Repeat |
+| --- | ---: | ---: |
+| [B0](../BENCHMARK-B0.md) wake, 1,000 notes | 7.37 → 3.88 | 11.15 → 7.88 |
+| B0 find | 3.92 → 2.92 | 6.52 → 5.86 |
+| [B2](../BENCHMARK-B2.md) cold find, 20,000 notes | 3.31 → 4.13 | 7.59 → 6.70 |
+| B2 warm find | 0.079 → 0.106 | 0.161 → 0.163 |
+| Interleaved wake, 1,000 notes | 4.814 → 4.032 | 9.338 → 7.882 |
+| Interleaved SQLite MCP find, 20,000 notes | 1.270 → 1.259 | 2.093 → 2.360 |
+| Interleaved SQLite MCP note, 20,000 notes | 1.898 → 1.789 | 5.260 → 4.980 |
+| PostgreSQL MCP note, 1 word | 15.083 → 14.931 | 2.822 → 2.787 |
+| PostgreSQL MCP note, 6 words | 23.306 → 14.899 | 2.192 → 1.842 |
+| PostgreSQL MCP note, 32 words | 36.999 → 16.754 | 3.834 → 1.898 |
+
+The B0 and B2 reports contain the repeat. Those scripts run the versions
+sequentially. The [interleaved harness](../site/tools/bench.mjs) alternates
+which process goes first for 60 cold or 300 warm pairs. Wake and dense
+search improved in both runs. Selective MCP find was slower in the repeat.
+The PostgreSQL write benefit increased with the number of distinct terms.
+
+### Reproduce the comparison
+
+Run from a clean checkout with the reference and the two versions of Blood
+available locally. The B0 and B2 scripts rewrite their respective reports.
+
+```sh
+export BLOOD_TOOLCHAIN=0.0.25
+export TS_ROOT=/absolute/path/to/relembra
+export TS_BIN="$TS_ROOT/bin/relembra"
+export BASELINE_BIN=/absolute/path/to/v0.6.0/relembra-darwin-arm64
+scripts/init.sh
+for binary in "$BASELINE_BIN" "$PWD/bin/relembra"; do
+  RELEMBRA_BINARY="$binary" node scripts/b0-bench.mjs
+  RELEMBRA_BINARY="$binary" node scripts/b2-bench-20k.mjs
+done
+node scripts/compare-versions.mjs
+```
+
+### Work removed
+
+- Positions now have one row per distinct document, in first-posting
+  order. The hash table stores indices. Frequencies have one column per
+  query term, and grow with the document array. The unsafe-integer check
+  replays that same order directly, including missing documents and ties.
+- A one-term query over 20,000 matching positions used to reserve 65,536
+  slots of 160 bytes each on arm64. The new arrays reserve 65,536 indices
+  of 8 bytes plus 32,768 documents of 32 bytes and 32,768 frequencies of
+  4 bytes. That changes the final capacity from 10,485,760 to 1,703,936
+  bytes. Process RSS also includes the ID buffer, heap, SQLite and runtime.
+- SQLite first sorts wake keys by trust, pin, sequence and UTF-16 ID. The
+  scan retains older pins and ties and checks all live rows for summaries
+  and invalid metadata. Either condition sends the whole read through
+  coverage and range validation before rendering. A scope with summaries
+  can therefore pay for both queries.
+- PostgreSQL sends all exact and stem postings for one document in a
+  single parameterized insert. SQLite binds scope and position once.
+  The sorted stop-word list needs at most seven string comparisons per
+  token. Plain JSON spans are copied in runs between escape characters.
+
+### What the machine can do
+
+These are local calibration measurements from the first comparison.
+The fastest of six single-threaded probes copied eight 32 MB buffers
+at 47.80 GB/s and retired 32 million dependent ARM64 adds at 2.58 billion
+per second. The cycle estimates below assume one cycle per dependent add.
+They express the time budget at that rate. No hardware counters were used.
+
+| Operation | Measurement and scale |
+| --- | --- |
+| Process launch | New process, `--version` and pipe collection took 1.636 → 1.617 ms median over 60 samples. At the measured rate the latter is 4.17 million cycles before any database work. |
+| SQLite pages | Copying 4 KiB at 47.80 GB/s takes 86 ns. The best 10,000-call warm `pread` loop took 712 ns per 4 KiB and 954 ns per 8 KiB. The 20,000-note fixture used 1,057 pages for memories and 234 for term documents. Even copying those tables once takes about 91 and 20 µs, respectively. Page counts describe the file, not actual disk reads. |
+| PostgreSQL | A server block is 8 KiB. Its raw copy takes 171 ns. Over 300 local `PQexec` calls, `SELECT 1` took 39.75 µs median and returning 8 KiB of generated text took 160.29 µs. With six distinct exact and six stem postings, 12 requests become one. Eleven avoided replies at the trivial query rate represent 437 µs before planning or writes. |
+| Allocation | The best 100,000-pair `malloc(128)` and `free` loop took 13.8 ns per pair. The dense ranking arrays saved 8,781,824 bytes in final capacity, equivalent to 184 µs for just one copy at the measured bandwidth. |
+| Tokenization | Median of three 40,000-call loops on `synthetic mcp note 20000 run 111`, including exact and stem arrays and their disposal, fell from 1,779 to 578 ns, about 1,492 cycles in 0.6.1. |
+| BM25 | The single-term arithmetic loop with varying length and fixed frequency reached 0.89 ns per score in both builds. That is 17.8 µs per 20,000 terms. SQLite joins, rank ordering, ID conversion and loading the winners account for work outside this loop. |
+| JSON-RPC | Escaping a 1,700-byte string with one quote every 16 bytes in a reused output buffer took 5,446 → 2,259 ns, or about 5,828 cycles in 0.6.1. This isolates one string. Full MCP timings include request decoding, storage, framing, pipes and client work. |
+| Distribution | The executable grew from 762,773 to 779,237 bytes. The Blood 0.0.29 web build produced 338,561 bytes of WASM, 129,376 gzipped. One raw memory copy takes about 7.1 µs. Instantiating an already compiled module in Node took 100.834 µs median over 50 runs, about 260,000 cycles or 0.60% of a 60 Hz frame. Download, compilation and browser rendering are separate. |
+
+## Historical comparison of 0.6.0 against 0.5.1
 
 These are process timings on an Apple M5 Pro with macOS 27.4. The old and new
 macOS arm64 executables read the same 20,000 synthetic notes under SQLite
@@ -51,7 +191,7 @@ command and size. At 20,000 notes, median warm MCP find took 0.161 ms in
 Blood and 0.153 ms in TypeScript. Median warm note took 0.237 and 0.265 ms,
 respectively. Host load and executable digests accompany the raw samples.
 
-## What changed
+### Changes in 0.6.0
 
 - The ranker counts each position once per term, prefers exact matches over
   stems and stores IDs in one buffer. Heap ordering retains the existing tie

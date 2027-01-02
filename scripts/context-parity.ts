@@ -68,6 +68,9 @@ try {
   const weak = json(native, ["note", "dense"]).memory.id;
   for (let i = 1; i < 51; i++) json(native, ["note", "dense row " + i]);
   assert.equal(compare("brief", "dense").memoryIds.length, 51);
+  // Grow the posting table with the first term and score the last query column.
+  const wide = ["dense", ...Array.from({ length: 30 }, (_, i) => "miss" + i), "row"];
+  compare("find", wide.join(" "), "--limit", "20");
   env.RELEMBRA_GLOBAL_SCOPE = "";
   // Exercise the bounded scan with an older pinned row and a changed sequence.
   json(ts, ["supersede", first, "updated row outside the recent window"]);
@@ -115,8 +118,16 @@ try {
     wakeDb.run(`UPDATE term_docs SET seq=9007199254740992 WHERE memory_id=${late}`);
     assert.ok(scoped().content[0].text.startsWith("<find>"));
     wakeDb.run(`UPDATE term_docs SET seq=(SELECT seq FROM memories WHERE id=memory_id) WHERE memory_id=${late}`);
-    env.RELEMBRA_SCOPE = "project";
+    // Without summaries, untrusted pins still follow ordinary trusted rows.
+    // Sequence ties must be settled by ID before applying the byte budget.
     env.RELEMBRA_GLOBAL_SCOPE = "";
+    wakeDb.run("UPDATE memories SET seq=10 WHERE scope='session'");
+    wakeDb.run("UPDATE memories SET pinned=1,provenance=json_set(provenance,'$.trust','untrusted') WHERE id=?", [early]);
+    assert.equal(compare("wake").memoryIds.at(-1), early);
+    wakeDb.run("UPDATE memories SET revision_number=0 WHERE id=?", [early]);
+    const [damaged] = compareMcp([{ name: "wake", arguments: { budget: 80 } }]);
+    assert.equal(damaged.error.data.code, "internal");
+    env.RELEMBRA_SCOPE = "project";
     wakeDb.run("UPDATE memories SET noted_at=9007199254740992 WHERE id=?", [weak]);
     wakeDb.run("UPDATE memories SET provenance=json_set(provenance,'$.trust','untrusted') WHERE scope=?", [env.RELEMBRA_SCOPE]);
     assert.equal(wake().content[0].text, "refused: invalid-argument");

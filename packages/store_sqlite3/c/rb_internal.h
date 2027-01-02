@@ -30,7 +30,7 @@
 #include "db.h"
 #include "json_mini.h"
 
-#define RB_VERSION "0.6.0"
+#define RB_VERSION "0.6.1"
 #define RB_BLOOD_RUNTIME "blood 0.0.25"
 #define RB_MCP_PROTOCOL "2026-07-28"
 #define RB_LATEST_SCHEMA 6

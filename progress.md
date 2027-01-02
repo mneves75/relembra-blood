@@ -83,3 +83,27 @@
 - Rechecked both Linux storage backends, the published Node and Bun package
   and the bilingual site. See [verification evidence](tests.json) and
   [measurement and upgrade notes](docs/PERFORMANCE.md).
+
+# v0.6.1 performance and parity
+
+- Compare the released macOS 0.6.0 executable with this candidate on the same
+  synthetic stores. Require matching TypeScript 1.0.0-beta.23 scores, rendered
+  contexts, refusals and transactional effects on SQLite 6 and PostgreSQL 4.
+- The compact posting table keeps first-seen order, including missing documents.
+  SQLite ranks wake keys before fetching text. PostgreSQL accepts the complete
+  posting list as a single parameter within the document transaction.
+- Replayed 840 synthetic wake key orders against the original SQL. Detected
+  973 cases requiring full validation, including summaries, revision damage,
+  overlong IDs and integers outside the JavaScript safe range.
+- Both Blood test engines passed 7/7. PostgreSQL passed 15 groups including
+  rollback on a rejected stem. Context checks matched 18 CLI renderings,
+  5 metadata refusals and 30 MCP calls. The site passed 18 tests and four
+  bilingual browser checks, including recovery after invalid input.
+- The first paired run reduced the peak resident size for `find memory`
+  from 26.001 to 7.684 MB. The local PostgreSQL comparison produced the
+  same 8,580 postings in both schemas. See [the measurements](docs/PERFORMANCE.md).
+- A second paired run confirmed the dense result at 26.051 to 7.733 MB.
+  SQLite MCP selective search varied between runs. The TypeScript contract
+  passed 282 CLI and 137 Store cases against the macOS binary. The reference
+  checkout lacked dependencies, so the runner used 247 byte-verified files
+  with the frozen beta.23 lockfile in a disposable directory.

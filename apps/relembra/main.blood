@@ -1,6 +1,6 @@
 namespace relembra_cli
 
-priv const CLI_VERSION: str = "0.6.0"
+priv const CLI_VERSION: str = "0.6.1"
 
 priv struct ScopeInfo {
     ok: bool

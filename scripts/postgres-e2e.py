@@ -120,6 +120,18 @@ def exercise(root):
         assert not store.exists()
         print("PASS native CLI operations, replay, scopes, schema isolation, no local store")
 
+        postings = schema("posting_batch")
+        cli("init", settings=postings)
+        cli("note", "Cafés café cafés the", settings=postings)
+        rows = sql("SELECT form,term,count_all,count_kept FROM posting_batch.term_postings ORDER BY form,term")
+        assert rows.splitlines() == ["0|cafe|1|1", "0|cafes|2|2", "0|the|1|0", "1|cafe|3|3", "1|the|1|0"]
+        sql("ALTER TABLE posting_batch.term_postings ADD CONSTRAINT reject_stems CHECK (form=0) NOT VALID")
+        cli("note", "rejected stem", settings=postings, error="store")
+        assert sql("SELECT count(*) FROM posting_batch.events") == "1"
+        assert sql("SELECT form,term,count_all,count_kept FROM posting_batch.term_postings ORDER BY form,term") == rows
+        assert cli("check", settings=postings)["schemaVersion"] == 4
+        print("PASS exact and stem counts, stop words and rollback on a rejected posting")
+
         call = ("note", {"text": "Caderno azul", "idempotencyKey": "id-02"})
         one, two, search, refused = mcp(call, call, ("find", {"query": "azul"}), ("note", {"text": "no", "scope": "other"}))
         mcp_id = one["result"]["structuredContent"]["memoryId"]
