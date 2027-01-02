@@ -57,6 +57,12 @@ int rb_db_snapshot(RbDb *db) {
     if (!db->pg || db->reading) return RB_OK;
     if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")) return db->error;
     db->reading = 1;
+    int sc = rb_pg_current_schema(db);
+    if (sc != RB_OK) {
+        rb_pg_exec(db, "ROLLBACK");
+        db->reading = 0;
+        return sc;
+    }
     return RB_OK;
 }
 
@@ -81,7 +87,15 @@ int rb_db_begin(RbDb *db, int timeout) {
         db->reading = 0;
     }
     if (db->error) return db->error;
-    return db->pg ? rb_pg_begin(db) : rb_begin_immediate_retry(db->local, timeout);
+    if (db->pg) return rb_pg_begin(db);
+    int rc = rb_begin_immediate_retry(db->local, timeout);
+    if (rc != RB_OK) return rc;
+    int sc = rb_current_schema(db->local);
+    if (sc != RB_OK) {
+        rb_exec_sql(db->local, "ROLLBACK");
+        return sc;
+    }
+    return RB_OK;
 }
 
 int rb_db_exec(RbDb *db, const char *sql) {

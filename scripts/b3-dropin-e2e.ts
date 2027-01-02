@@ -695,7 +695,7 @@ sys.exit(rc)
   const pEnv = cleanEnv({ RELEMBRA_HOME: pStore, RELEMBRA_SCOPE: pScope });
   must(run(bloodBin, ["init"], { env: pEnv }).status === 0, "persist init failed");
   const pScript = `
-    import { readFileSync, existsSync } from "node:fs";
+    import { readFileSync, existsSync, chmodSync } from "node:fs";
     import { join } from "node:path";
     const [bloodBin, store] = process.argv.slice(1);
     const proc = Bun.spawn([bloodBin, "mcp"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -747,9 +747,21 @@ sys.exit(rc)
       if (readFileSync(fp).includes(Buffer.from("canary_p2_gone_888"))) throw new Error("canary leaked in " + fp);
     }
     const f4 = await call(7, "find", { query: "canary_p2_gone_888" });
-    if (JSON.stringify(f4).includes("canary_p2_gone_888")) throw new Error("persistent MCP served redacted memory");
-    const n2 = await call(8, "note", { text: "Survivor after redact beta_p3" });
-    if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after external redact");
+    if (f4.error || !f4.result || f4.result.isError) throw new Error("f4 returned error: " + JSON.stringify(f4));
+    const f4Text = f4.result.content?.[0]?.text ?? "";
+    if (typeof f4Text !== "string" || f4Text.includes(extId) || f4Text.includes("canary_p2_gone_888")) {
+      throw new Error("persistent MCP served redacted memory: " + f4Text);
+    }
+    // Unconditional sidecar/dir mode check on every acquisition, without changing data_version.
+    const walPath = join(store, "relembra.db-wal");
+    const targetModePath = existsSync(walPath) ? walPath : store;
+    const origMode = targetModePath === store ? 0o700 : 0o600;
+    chmodSync(targetModePath, targetModePath === store ? 0o755 : 0o644);
+    const badMode = await call(8, "find", { query: "alpha_p1" });
+    chmodSync(targetModePath, origMode);
+    if (!badMode.error && !badMode.result?.isError) throw new Error("loose mode was not refused: " + JSON.stringify(badMode));
+    const n2 = await call(9, "note", { text: "Survivor after redact beta_p3" });
+    if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after mode recovery");
     proc.stdin.end();
     const exit = await proc.exited;
     if (exit !== 0) throw new Error("mcp exit " + exit);
@@ -780,13 +792,31 @@ sys.exit(rc)
     must(run("sqlite3", [join(wTs, "relembra.db"), sql]).status === 0, `seed ${id} failed`);
   }
   must(run("cp", ["-R", wTs, wBl]).status === 0, "copy wake store failed");
-  for (const bud of [14, 15, 35, 80, 150, 260, 420, 700, 9500]) {
+  for (const bud of [14, 15, 35, 80, 84, 150, 260, 420, 700, 9500]) {
     const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wTsEnv });
     const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wBlEnv });
     must(tw.status === 0 && bw.status === 0, `wake bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
     must(bw.stdout === tw.stdout, `wake parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
   }
-  console.log("PASS 12/12: persistent MCP reuse + WAL scrub + wake tie-break/UTF-8/XML parity");
+  // Wake summary + covered source + untrusted summary ordering parity against TS beta.23
+  const wsScope = "b3/wake-sum";
+  const wsTs = join(work, "wakesum-ts");
+  const wsBl = join(work, "wakesum-bl");
+  const wsTsEnv = cleanEnv({ RELEMBRA_HOME: wsTs, RELEMBRA_SCOPE: wsScope });
+  const wsBlEnv = cleanEnv({ RELEMBRA_HOME: wsBl, RELEMBRA_SCOPE: wsScope });
+  must(run(tsBin, ["init"], { env: wsTsEnv }).status === 0, "wakesum init failed");
+  const sumSrcId = JSON.parse(run(tsBin, ["note", "Covered source fact", "--json"], { env: wsTsEnv }).stdout).data.memory.id as string;
+  const recentId = JSON.parse(run(tsBin, ["note", "Uncovered recent fact", "--json"], { env: wsTsEnv }).stdout).data.memory.id as string;
+  must(run(tsBin, ["summarize", "Agent summary covering source", "--of", `${sumSrcId}@1`, "--json"], { env: wsTsEnv }).status === 0, "wakesum summarize failed");
+  must(run(tsBin, ["summarize", "Untrusted summary cannot displace", "--of", `${recentId}@1`, "--trust", "untrusted", "--json"], { env: wsTsEnv }).status === 0, "wakesum untrusted summarize failed");
+  must(run("cp", ["-R", wsTs, wsBl]).status === 0, "copy wakesum store failed");
+  for (const bud of [80, 180, 320, 9500]) {
+    const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wsTsEnv });
+    const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wsBlEnv });
+    must(tw.status === 0 && bw.status === 0, `wakesum bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
+    must(bw.stdout === tw.stdout, `wakesum parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
+  }
+  console.log("PASS 12/12: persistent MCP reuse + mode check + WAL scrub + wake phases/summary parity");
 
   console.log(JSON.stringify({ ok: true, passed: 12, total: 12, liveMemories: tsCount }));
 } finally {

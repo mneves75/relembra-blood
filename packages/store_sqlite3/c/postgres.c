@@ -175,8 +175,21 @@ static int lock_store(RbDb *db) {
     return scalar(db, "SELECT id FROM store_lock WHERE id=1 FOR UPDATE", NULL, &id);
 }
 
+int rb_pg_current_schema(RbDb *db) {
+    int64_t v = 0;
+    int rc = scalar(db, "SELECT coalesce(max(version),0) FROM schema_version", NULL, &v);
+    if (rc) return rc;
+    if (v > PG_STORE_VERSION) return RB_ERR_SCHEMA_NEW;
+    return v == PG_STORE_VERSION ? RB_OK : RB_ERR_SQLITE;
+}
+
 int rb_pg_begin(RbDb *db) {
     if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || lock_store(db)) return db->error;
+    int sc = rb_pg_current_schema(db);
+    if (sc != RB_OK) {
+        rb_pg_exec(db, "ROLLBACK");
+        return sc;
+    }
     return scalar(db, "SELECT " PG_NOW_MS, NULL, &db->accepted_ms);
 }
 

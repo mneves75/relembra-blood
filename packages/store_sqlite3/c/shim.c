@@ -2024,7 +2024,10 @@ typedef struct {
     int64_t seq;
     int64_t pos;
     uint32_t id_len;
-    uint8_t bucket;
+    uint8_t group;
+    uint8_t trust_rank;
+    uint8_t is_summary;
+    uint8_t pinned;
 } WakeKey;
 
 typedef struct {
@@ -2032,9 +2035,17 @@ typedef struct {
     char *id;
 } WakeTie;
 
+static int cmp_i64_asc(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
 static int cmp_wake_key(const void *a, const void *b) {
     const WakeKey *ka = (const WakeKey *)a, *kb = (const WakeKey *)b;
-    if (ka->bucket != kb->bucket) return (ka->bucket < kb->bucket) ? -1 : 1;
+    if (ka->group != kb->group) return (ka->group < kb->group) ? -1 : 1;
+    if (ka->group == 2 && ka->trust_rank != kb->trust_rank) {
+        return (ka->trust_rank > kb->trust_rank) ? -1 : 1;
+    }
     if (ka->seq != kb->seq) return (ka->seq > kb->seq) ? -1 : 1;
     if (ka->pos != kb->pos) return (ka->pos < kb->pos) ? -1 : 1;
     return 0;
@@ -2043,6 +2054,16 @@ static int cmp_wake_key(const void *a, const void *b) {
 static int cmp_wake_tie(const void *a, const void *b) {
     const WakeTie *ta = (const WakeTie *)a, *tb = (const WakeTie *)b;
     return strcmp(ta->id, tb->id);
+}
+
+static uint8_t wake_group_of(const WakeKey *k, int covered) {
+    if (k->pinned && k->trust_rank > 0) return 0;
+    if (k->trust_rank > 0) {
+        if (covered) return 3;
+        return k->is_summary ? 2 : 1;
+    }
+    if (covered) return 6;
+    return k->is_summary ? 5 : 4;
 }
 
 int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
@@ -2066,13 +2087,18 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
 
     int rc = RB_OK;
     WakeKey *keys = NULL; size_t nkeys = 0, cap_keys = 0;
-    uint32_t min_id_len = UINT32_MAX;
+    int64_t *covered_pos = NULL; size_t n_cov = 0, cap_cov = 0;
+    int has_summaries = 0;
     RbStmt *s = NULL;
     const char *key_sql = db->pg
-        ? "SELECT CASE WHEN strpos(provenance, '\"trust\":\"untrusted\"') > 0 THEN 2 WHEN pinned THEN 0 ELSE 1 END, "
-          "seq, position, length(id) FROM memories WHERE scope = ? AND status = 'live'"
-        : "SELECT CASE WHEN instr(provenance, '\"trust\":\"untrusted\"') > 0 THEN 2 WHEN pinned THEN 0 ELSE 1 END, "
-          "seq, position, length(id) FROM memories WHERE scope = ? AND status = 'live'";
+        ? "SELECT CASE WHEN strpos(provenance, '\"trust\":\"owner\"') > 0 THEN 2 "
+          "            WHEN strpos(provenance, '\"trust\":\"agent\"') > 0 THEN 1 ELSE 0 END, "
+          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, length(id) "
+          "FROM memories WHERE scope = ? AND status = 'live'"
+        : "SELECT CASE WHEN instr(provenance, '\"trust\":\"owner\"') > 0 THEN 2 "
+          "            WHEN instr(provenance, '\"trust\":\"agent\"') > 0 THEN 1 ELSE 0 END, "
+          "pinned, CASE WHEN sources IS NOT NULL THEN 1 ELSE 0 END, seq, position, length(id) "
+          "FROM memories WHERE scope = ? AND status = 'live'";
     if (rb_prepare(db, key_sql, &s) != SQLITE_OK) { rc = db->error ? db->error : RB_ERR_SQLITE; goto wake_done; }
     rb_bind_text(s, 1, scope);
     int wstep;
@@ -2083,26 +2109,95 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
             if (!nk) { rb_finalize(s); rc = RB_ERR_IO; goto wake_done; }
             keys = nk; cap_keys = ncap;
         }
-        int64_t b = rb_int(s, 0);
-        int64_t raw_len = rb_int(s, 3);
-        uint32_t id_len = raw_len <= 0 ? 0u : (raw_len > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)raw_len);
-        keys[nkeys].bucket = (uint8_t)(b < 0 ? 0 : (b > 2 ? 2 : b));
-        keys[nkeys].seq = rb_int(s, 1);
-        keys[nkeys].pos = rb_int(s, 2);
-        keys[nkeys].id_len = id_len;
-        if (id_len < min_id_len) min_id_len = id_len;
-        nkeys++;
+        int64_t tr = rb_int(s, 0);
+        int64_t pin = rb_int(s, 1);
+        int64_t is_sum = rb_int(s, 2);
+        int64_t raw_len = rb_int(s, 5);
+        WakeKey k;
+        k.trust_rank = (uint8_t)(tr < 0 ? 0 : (tr > 2 ? 2 : tr));
+        k.pinned = pin ? 1u : 0u;
+        k.is_summary = is_sum ? 1u : 0u;
+        k.seq = rb_int(s, 3);
+        k.pos = rb_int(s, 4);
+        k.id_len = raw_len <= 0 ? 0u : (raw_len > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)raw_len);
+        k.group = wake_group_of(&k, 0);
+        if (k.is_summary) has_summaries = 1;
+        keys[nkeys++] = k;
     }
     rb_finalize(s);
     if (wstep != SQLITE_DONE) { rc = db->error ? db->error : RB_ERR_SQLITE; goto wake_done; }
 
+    /* Match TS wakeOrder/coveredIds: a live memory listed at its current revision by a live summary
+       with trust >= its own moves into the covered group after non-covered recent/summary rows. */
+    if (has_summaries && nkeys > 0) {
+        RbStmt *ss = NULL, *lu = NULL;
+        if (rb_prepare(db, "SELECT sources FROM memories WHERE position = ?", &ss) != SQLITE_OK ||
+            rb_prepare(db, "SELECT position, revision_number, provenance FROM memories WHERE scope = ? AND status = 'live' AND id = ?", &lu) != SQLITE_OK) {
+            rb_finalize(ss); rb_finalize(lu);
+            rc = db->error ? db->error : RB_ERR_SQLITE;
+            goto wake_done;
+        }
+        for (size_t i = 0; i < nkeys && rc == RB_OK; i++) {
+            if (!keys[i].is_summary) continue;
+            rb_reset(ss);
+            rb_bind_int(ss, 1, keys[i].pos);
+            int sst = rb_step(ss);
+            if (sst == SQLITE_DONE) continue;
+            if (sst != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
+            if (rb_is_null(ss, 0)) continue;
+            const char *src_json = rb_text(ss, 0);
+            if (!src_json || !src_json[0]) continue;
+            JVal *arr = NULL;
+            if (rb_parse_strict_json(src_json, &arr) == 0 && arr && arr->kind == J_ARR) {
+                for (size_t m = 0; m < arr->len && rc == RB_OK; m++) {
+                    JVal *item = arr->items[m];
+                    const char *mid = j_str(item, "memoryId");
+                    JVal *rv = j_get(item, "revision");
+                    if (!mid || !rv || rv->kind != J_NUM || !rv->is_int) continue;
+                    rb_reset(lu);
+                    rb_bind_text(lu, 1, scope);
+                    rb_bind_text(lu, 2, mid);
+                    int lst = rb_step(lu);
+                    if (lst == SQLITE_DONE) continue;
+                    if (lst != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
+                    if (rb_int(lu, 1) != rv->num) continue;
+                    char mtr[16]; rb_extract_trust(rb_text(lu, 2), mtr, sizeof(mtr));
+                    if (keys[i].trust_rank >= rb_trust_rank(mtr)) {
+                        if (n_cov == cap_cov) {
+                            size_t nc = cap_cov == 0 ? 16 : cap_cov * 2;
+                            int64_t *np = realloc(covered_pos, nc * sizeof(int64_t));
+                            if (!np) { rc = RB_ERR_IO; break; }
+                            covered_pos = np; cap_cov = nc;
+                        }
+                        covered_pos[n_cov++] = rb_int(lu, 0);
+                    }
+                }
+            }
+            j_free(arr);
+        }
+        rb_finalize(ss);
+        rb_finalize(lu);
+        if (rc != RB_OK) goto wake_done;
+        if (n_cov > 0) {
+            qsort(covered_pos, n_cov, sizeof(int64_t), cmp_i64_asc);
+            for (size_t i = 0; i < nkeys; i++) {
+                if (bsearch(&keys[i].pos, covered_pos, n_cov, sizeof(int64_t), cmp_i64_asc)) {
+                    keys[i].group = wake_group_of(&keys[i], 1);
+                }
+            }
+        }
+    }
+
     if (nkeys > 1) {
         qsort(keys, nkeys, sizeof(WakeKey), cmp_wake_key);
-        /* Tie-break rare equal-(bucket, seq) runs by id ASC to match ORDER BY id ASC strictly. */
+        /* Tie-break rare equal-(group, summary_trust, seq) runs by id ASC to match TS newestFirst. */
         size_t i = 0;
         while (i < nkeys) {
             size_t j = i + 1;
-            while (j < nkeys && keys[j].bucket == keys[i].bucket && keys[j].seq == keys[i].seq) j++;
+            uint8_t key_tr = keys[i].group == 2 ? keys[i].trust_rank : 0;
+            while (j < nkeys && keys[j].group == keys[i].group &&
+                   (keys[j].group == 2 ? keys[j].trust_rank : 0) == key_tr &&
+                   keys[j].seq == keys[i].seq) j++;
             if (j - i > 1) {
                 size_t run = j - i;
                 WakeTie *ties = calloc(run, sizeof(WakeTie));
@@ -2142,8 +2237,9 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     rb_sb_putn(xml, "<wake>\n", open_len);
     if (xml->oom) { rc = RB_ERR_IO; goto wake_done; }
 
+    /* Irreversible phases matching TS src/render.ts: full -> index -> stop on first overflow. */
     if (nkeys > 0) {
-        RbStmt *rs = NULL;
+        RbStmt *rs = NULL, *id_s = NULL;
         if (rb_prepare(db,
                 "SELECT id, scope, revision_number, revised_at, provenance, text, pinned "
                 "FROM memories WHERE position = ?", &rs) != SQLITE_OK) {
@@ -2152,48 +2248,43 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
         }
         SBuf line; rb_sb_init(&line);
         SBuf idx; rb_sb_init(&idx);
+        int phase = 0;
         int in_pinned_prefix = 1, pinned_cnt = 0;
-        size_t min_len = (size_t)min_id_len;
         for (size_t i = 0; i < nkeys; i++) {
-            if (min_len > end || index_frame > end - min_len || xml->len > end - index_frame - min_len) {
-                break;
-            }
-            size_t id_len = (size_t)keys[i].id_len;
-            if (id_len > end || index_frame > end - id_len || xml->len > end - index_frame - id_len) {
-                in_pinned_prefix = 0;
-                continue;
-            }
-            rb_reset(rs);
-            rb_bind_int(rs, 1, keys[i].pos);
-            int rstep = rb_step(rs);
-            if (rstep == SQLITE_DONE) continue;
-            if (rstep != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
+            if (phase == 0) {
+                rb_reset(rs);
+                rb_bind_int(rs, 1, keys[i].pos);
+                int rstep = rb_step(rs);
+                if (rstep == SQLITE_DONE) continue;
+                if (rstep != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
 
-            const char *id = rb_text(rs, 0);
-            const char *sc = rb_text(rs, 1);
-            int64_t rev = rb_int(rs, 2);
-            int64_t at = rb_int(rs, 3);
-            const char *prov = rb_text(rs, 4);
-            const char *txt = rb_text(rs, 5);
-            int pinned = rb_int(rs, 6);
-            char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
-            int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
+                const char *id = rb_text(rs, 0);
+                const char *sc = rb_text(rs, 1);
+                int64_t rev = rb_int(rs, 2);
+                int64_t at = rb_int(rs, 3);
+                const char *prov = rb_text(rs, 4);
+                const char *txt = rb_text(rs, 5);
+                int pinned = rb_int(rs, 6);
+                char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
+                int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
 
-            line.len = 0;
-            if (line.data) line.data[0] = '\0';
-            rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
-            rb_sb_putc(&line, '\n');
-            if (line.oom) { rc = RB_ERR_IO; break; }
+                line.len = 0;
+                if (line.data) line.data[0] = '\0';
+                rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
+                rb_sb_putc(&line, '\n');
+                if (line.oom) { rc = RB_ERR_IO; break; }
 
-            if (xml->len + line.len <= end) {
-                rb_sb_putn(xml, line.data, line.len);
-                if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) { rc = RB_ERR_IO; break; }
-                if (in_pinned_prefix && is_eff_pinned && pinned_json) {
-                    if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
-                    rb_sb_json_str(pinned_json, id); pinned_cnt++;
-                    if (pinned_json->oom) { rc = RB_ERR_IO; break; }
-                } else in_pinned_prefix = 0;
-            } else {
+                if (xml->len + line.len <= end) {
+                    rb_sb_putn(xml, line.data, line.len);
+                    if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) { rc = RB_ERR_IO; break; }
+                    if (in_pinned_prefix && is_eff_pinned && pinned_json) {
+                        if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
+                        rb_sb_json_str(pinned_json, id); pinned_cnt++;
+                        if (pinned_json->oom) { rc = RB_ERR_IO; break; }
+                    } else in_pinned_prefix = 0;
+                    continue;
+                }
+                phase = 1;
                 in_pinned_prefix = 0;
                 idx.len = 0;
                 if (idx.data) idx.data[0] = '\0';
@@ -2202,12 +2293,39 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
                 if (xml->len + idx.len <= end) {
                     rb_sb_putn(xml, idx.data, idx.len);
                     if (xml->oom) { rc = RB_ERR_IO; break; }
+                } else {
+                    break;
+                }
+            } else {
+                size_t id_len = (size_t)keys[i].id_len;
+                if (id_len > end || index_frame > end - id_len || xml->len > end - index_frame - id_len) {
+                    break;
+                }
+                if (!id_s && rb_prepare(db, "SELECT id FROM memories WHERE position = ?", &id_s) != SQLITE_OK) {
+                    rc = db->error ? db->error : RB_ERR_SQLITE; break;
+                }
+                rb_reset(id_s);
+                rb_bind_int(id_s, 1, keys[i].pos);
+                int istep = rb_step(id_s);
+                if (istep == SQLITE_DONE) continue;
+                if (istep != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
+                const char *id = rb_text(id_s, 0);
+                idx.len = 0;
+                if (idx.data) idx.data[0] = '\0';
+                rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
+                if (idx.oom) { rc = RB_ERR_IO; break; }
+                if (xml->len + idx.len <= end) {
+                    rb_sb_putn(xml, idx.data, idx.len);
+                    if (xml->oom) { rc = RB_ERR_IO; break; }
+                } else {
+                    break;
                 }
             }
         }
         rb_sb_free(&line);
         rb_sb_free(&idx);
         rb_finalize(rs);
+        rb_finalize(id_s);
         if (rc != RB_OK) goto wake_done;
     }
 
@@ -2216,6 +2334,7 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     if (xml->oom || (pinned_json && pinned_json->oom)) rc = RB_ERR_IO;
 
 wake_done:
+    free(covered_pos);
     free(keys);
     if (local_tx) {
         if (rc == RB_OK) {

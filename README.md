@@ -10,18 +10,18 @@ Prebuilt binaries for `v0.5.1` are published on GitHub Releases. Verify the SHA-
 
 ```sh
 # macOS (Apple Silicon)
-curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-darwin-arm64
-curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS
-shasum -a 256 -c SHA256SUMS --ignore-missing
-mkdir -p ~/.local/bin
-install -m 755 relembra-darwin-arm64 ~/.local/bin/relembra
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-darwin-arm64 &&
+  curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS &&
+  grep '  relembra-darwin-arm64$' SHA256SUMS | shasum -a 256 -c - &&
+  mkdir -p ~/.local/bin &&
+  install -m 755 relembra-darwin-arm64 ~/.local/bin/relembra
 
 # Linux (x86-64, glibc 2.38+ and system libsqlite3)
-curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-linux-x64
-curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS
-sha256sum -c SHA256SUMS --ignore-missing
-mkdir -p ~/.local/bin
-install -m 755 relembra-linux-x64 ~/.local/bin/relembra
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-linux-x64 &&
+  curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS &&
+  grep '  relembra-linux-x64$' SHA256SUMS | sha256sum -c - &&
+  mkdir -p ~/.local/bin &&
+  install -m 755 relembra-linux-x64 ~/.local/bin/relembra
 
 # Initialize inside a Git repository (prints hook and MCP snippets without editing host configs)
 relembra init

@@ -408,25 +408,38 @@ impl Store {
         let mut block = Block { text: String::with_capacity(budget.min(1 << 20)), ids: Vec::new() };
         block.text.push_str(WAKE_OPEN);
         let end = budget - WAKE_CLOSE.len();
+        let mut phase = 0u8;
         for (_, _, position, id_bytes) in order {
             let start = block.text.len();
-            if start + INDEX_FRAME + id_bytes as usize > end {
-                continue;
-            }
-            let memory = select.query_row([position], Memory::from_row)?;
-            memory.push_xml(&mut block.text);
-            block.text.push('\n');
-            if block.text.len() <= end {
-                block.ids.push(memory.id);
-                continue;
-            }
-            // It does not fit: name it, if at least that fits.
-            block.text.truncate(start);
-            block.text.push_str("<index id=\"");
-            text::push_xml(&mut block.text, &memory.id);
-            block.text.push_str("\"/>\n");
-            if block.text.len() > end {
+            if phase == 0 {
+                let memory = select.query_row([position], Memory::from_row)?;
+                memory.push_xml(&mut block.text);
+                block.text.push('\n');
+                if block.text.len() <= end {
+                    block.ids.push(memory.id);
+                    continue;
+                }
+                phase = 1;
                 block.text.truncate(start);
+                block.text.push_str("<index id=\"");
+                text::push_xml(&mut block.text, &memory.id);
+                block.text.push_str("\"/>\n");
+                if block.text.len() > end {
+                    block.text.truncate(start);
+                    break;
+                }
+            } else {
+                if start + INDEX_FRAME + id_bytes as usize > end {
+                    break;
+                }
+                let memory = select.query_row([position], Memory::from_row)?;
+                block.text.push_str("<index id=\"");
+                text::push_xml(&mut block.text, &memory.id);
+                block.text.push_str("\"/>\n");
+                if block.text.len() > end {
+                    block.text.truncate(start);
+                    break;
+                }
             }
         }
         block.text.push_str(WAKE_CLOSE);

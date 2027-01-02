@@ -7,14 +7,14 @@
       "command": "BLOOD_TOOLCHAIN=0.0.25 scripts/init.sh",
       "expected": "Version declarations match, workspace checks pass, native tests pass, macOS release binary and checksum built",
       "status": "passed",
-      "evidence": "ok: check; 7/7 native tests passed; bin/relembra 679877 B sha256 6b833256e563d6f69738d4a688f9c146e488681e27fd7d4400bb9e187c16369b"
+      "evidence": "ok: check; 7/7 native tests passed; bin/relembra 679973 B sha256 56adb220039d88e085a96ad791e2501a866cbbaf6e1ad78f7edc595f375a3e6b"
     },
     {
       "id": "linux",
       "command": "scripts/build-linux.sh && /opt/homebrew/opt/llvm@22/bin/llvm-readelf -d -V bin/relembra-linux-x64",
       "expected": "x86-64 ELF with only declared dynamic libraries, GLIBC <= 2.38, no eager libpq",
       "status": "passed",
-      "evidence": "bin/relembra-linux-x64 681896 B sha256 ac0cb1a02b3d78b42ebeed14b2498ab1d9d3ef4b537682963309b78b12f1fd55; NEEDED: libm.so.6, libsqlite3.so.0, libc.so.6; max GLIBC_2.38"
+      "evidence": "bin/relembra-linux-x64 684488 B sha256 980c3375dd0591e03b249432a6b329f84c35456a2fa840298c2bf6e15daad56f; NEEDED: libm.so.6, libsqlite3.so.0, libc.so.6; max GLIBC_2.38"
     },
     {
       "id": "mcp",
@@ -35,21 +35,21 @@
       "command": "bun scripts/diff-conformance.ts && TS_REPO=\"$TS_ROOT\" bash scripts/b0-cross-runtime-check.sh && bun scripts/handoff-bot-e2e.ts && CLI_BIN=\"$PWD/bin/relembra\" node scripts/cli-parity.ts && bun scripts/b3-dropin-e2e.ts",
       "expected": "Guard, ranking, wake, migrations, handoffs, MCP, persistent reuse, WAL scrub, and launchers agree with TS 1.0.0-beta.23",
       "status": "passed",
-      "evidence": "diff-conformance ok (10 guard, 6 query, wakeByteIdentical=true, 5 export lines, dual-era MCP); B0_CROSS_RUNTIME_PASS=true; handoff-bot-e2e PASS; cli-parity exit 0; b3-dropin-e2e 12/12 PASS (includes persistent MCP reuse, WAL scrub, wake tie-break/UTF-8/XML parity)"
+      "evidence": "diff-conformance ok (10 guard, 6 query, wakeByteIdentical=true, 5 export lines, dual-era MCP); B0_CROSS_RUNTIME_PASS=true; handoff-bot-e2e PASS; cli-parity exit 0; b3-dropin-e2e 12/12 PASS (includes persistent MCP reuse, unconditional chmod refusal/recovery, WAL scrub, budget 84 irreversible wake phase parity, summary/covered/untrusted-summary wake parity)"
     },
     {
       "id": "postgres",
       "command": "RELEMBRA_BINARY=\"$PWD/bin/relembra\" python3 scripts/postgres-e2e.py",
       "expected": "Disposable local cluster exercises native CLI, persistent MCP, migrations, redaction, transfer, handoff and recovery",
       "status": "passed",
-      "evidence": "12/12 PASS (includes persistent PostgreSQL MCP seeing external CLI writes/redactions and recovering from refusals)"
+      "evidence": "12/12 PASS (includes persistent PostgreSQL MCP seeing external CLI writes/redactions, asserting non-error post-redaction reply, and recovering from refusals)"
     },
     {
       "id": "durable",
       "command": "scripts/with-postgres.sh bun test ./test/blood.test.ts (with RELEMBRA_BLOOD_TEST_BINARY=$BLOOD_BIN)",
       "expected": "All shared Store cases pass on SQLite and PostgreSQL",
       "status": "passed",
-      "evidence": "137 pass, 0 fail (6.50s)"
+      "evidence": "137 pass, 0 fail (4.98s)"
     },
     {
       "id": "cli",
@@ -77,14 +77,14 @@
       "command": "python3 -I site/tools/record.py bin/relembra site/data && node site/tools/bench.mjs --out site/data/bench.json ...",
       "expected": "Refreshed site fixtures and 3-way interleaved Blood/TS/Rust benchmarks",
       "status": "passed",
-      "evidence": "60 cold / 300 warm, Apple M5 Pro, load 7.83-8.71: wake-20000 9.982 ms (vs TS 20.776, Rust 9.906), mcp-note-1000 0.245 ms (vs TS 0.282, Rust 0.19), mcp-note-20000 0.406 ms (vs TS 0.471, Rust 0.316), mcp-find-1000 0.185 ms (vs TS 0.125, Rust 0.091), mcp-find-20000 0.302 ms (vs TS 0.206, Rust 0.17)"
+      "evidence": "60 cold / 300 warm, Apple M5 Pro, load 8.47-12.92: wake-20000 10.961 ms (vs TS 19.496, Rust 9.152), mcp-note-1000 0.231 ms (vs TS 0.249, Rust 0.174), mcp-note-20000 0.296 ms (vs TS 0.328, Rust 0.219), mcp-find-1000 0.172 ms (vs TS 0.114, Rust 0.082), mcp-find-20000 0.234 ms (vs TS 0.162, Rust 0.125)"
     },
     {
       "id": "site",
       "command": "BASE_PATH=/relembra-blood bash site/build.sh",
       "expected": "Site checks, lint, 18 tests, WASM and HTML build succeed",
       "status": "passed",
-      "evidence": "ok: check; 18/18 tests passed; / 52268B HTML + /en 51435B HTML, 7 islands each, 195287B gz wasm"
+      "evidence": "ok: check; 18/18 tests passed; / 52257B HTML + /en 51429B HTML, 7 islands each, 195287B gz wasm"
     }
   ]
 }
