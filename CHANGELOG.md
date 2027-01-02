@@ -6,7 +6,8 @@
   and return full-precision BM25 scores. Search uses Unicode 17 decomposition,
   case context, marks and word categories compatible with the TypeScript host.
 - Align note validation, identifier limits, summary coverage, trust ordering,
-  context budgets, trailing metadata errors and MCP responses with TypeScript 1.0.0-beta.23.
+  context budgets, erasure ordering and MCP responses with TypeScript
+  1.0.0-beta.23. Validate summary metadata even when a brief is full.
 - Keep an MCP connection between calls, revalidate schema and access, release
   snapshots promptly and check existing exposures in one read.
 - Bound wake candidates using trusted rows, preserving ties, older pins,

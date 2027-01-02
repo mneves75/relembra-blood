@@ -9,10 +9,10 @@ process launch and JSON output. Filesystem caches were warm.
 
 | Command | 0.5.1 median / p95 (ms) | 0.6.0 median / p95 (ms) | Peak resident MB, old → new |
 | --- | ---: | ---: | ---: |
-| `find harbor` | 3.531 / 4.440 | 3.527 / 4.060 | 3.850 → 3.670 |
-| `find memory` | 25.930 / 29.118 | 12.361 / 14.425 | 95.076 → 26.558 |
-| `find "memory entry harbor"` | 43.546 / 47.673 | 24.467 / 29.745 | 95.158 → 26.198 |
-| `wake` | 19.072 / 20.283 | 14.312 / 15.303 | 9.044 → 9.126 |
+| `find harbor` | 3.456 / 3.697 | 3.435 / 3.684 | 3.817 → 3.654 |
+| `find memory` | 24.815 / 26.013 | 11.787 / 15.730 | 95.060 → 26.018 |
+| `find "memory entry harbor"` | 31.926 / 47.918 | 17.640 / 21.927 | 95.158 → 26.132 |
+| `wake` | 14.352 / 18.776 | 10.896 / 15.411 | 9.060 → 9.060 |
 
 [The comparison script](../scripts/compare-versions.mjs) alternates the two
 binaries, discards two warm-ups per command and records 30 samples per binary.
@@ -36,8 +36,8 @@ and derive both term lengths and postings from all five words. See
 [site recording](../site/README.md) and [raw samples](../site/data/bench.json)
 for the interleaved comparison with TypeScript and the benchmark-only Rust
 implementation. That run used 60 cold starts and 300 timed warm calls per
-command and size. At 20,000 notes, median warm MCP find was 0.172 ms in
-Blood and 0.168 ms in TypeScript. Median warm note was 0.324 and 0.353 ms,
+command and size. At 20,000 notes, median warm MCP find was 0.153 ms in
+Blood and 0.146 ms in TypeScript. Median warm note was 0.249 and 0.268 ms,
 respectively. Host load and executable digests accompany the raw samples.
 
 ## What changed
@@ -51,12 +51,16 @@ respectively. Host load and executable digests accompany the raw samples.
   discard older unpinned candidates only when enough trusted pins or uncovered
   notes already fill the bound. It keeps ties and falls back to a full scan
   when necessary. Whole memory entries form a prefix, followed by index lines.
+- Brief validates matching revisions and covering summaries before limiting
+  the rendered entries. It checks invalid rows against the complete set of
+  matched positions without fetching every note body. Redaction orders the
+  recorded carriers by UTF-16 on both storage engines.
 - MCP reuses connections and parsed tool schemas. It checks the store and ends
   read transactions between calls. The exposure check batches IDs and looks for
   redactions before returning already-seen content.
 - The macOS executable grew from 679,973 to 762,725 bytes, including Unicode 17
   data. The website caches tokenized notes and graph layer widths. The site
-  uses full LTO and `--opt z`. The shipped WebAssembly payload decreased from
+  uses full LTO and `--opt z`. The WebAssembly payload decreased from
   494,333 to 338,561 bytes.
 
 ## Reference and upgrade limits

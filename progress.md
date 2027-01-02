@@ -51,14 +51,17 @@
   Rechecked the same fixture after replacing the tokenizer, preserving
   term lengths and using round-trip scores.
 - Measured 0.5.1 and 0.6.0 against the same 20,000 notes. Dense find used
-  26.558 MB at peak, down from 95.076 MB. Median wake fell from 19.072 to
-  14.312 ms. The macOS executable grew by 82,752 bytes.
+  26.018 MB at peak, down from 95.060 MB. Median wake fell from 14.352 to
+  10.896 ms. The macOS executable grew by 82,752 bytes.
 - Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
   passed 282 cases on macOS. Linux passed all 283 CLI cases with Git 2.98.
   Blood also passed all 137 shared Store cases. Only the
   expected native release identifier is supplied by the version adapter.
 - Confirmed that the XML check fails even if both executables return
   the same incorrectly unescaped markup. The genuine outputs passed.
+- Verified the brief at and beyond the entry limit with a malformed covering
+  summary. Reproduced a carrier ordering difference and verified UTF-16 order
+  in SQLite and PostgreSQL erasure records.
 - Rechecked both Linux storage backends, the published Node and Bun package
   and the bilingual site. See [verification evidence](tests.json) and
   [measurement and upgrade notes](docs/PERFORMANCE.md).
