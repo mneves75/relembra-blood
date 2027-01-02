@@ -161,7 +161,9 @@ def exercise(root):
             assert ext_id in json.dumps(live_mcp(4, "find", {"query": "pg_live_99"}))
             cli("redact", ext_id)
             after_red = live_mcp(5, "find", {"query": "pg_live_99"})
-            assert ext_id not in json.dumps(after_red) and "Lanterna" not in json.dumps(after_red), after_red
+            assert not after_red["result"].get("isError"), after_red
+            after_text = after_red["result"]["content"][0]["text"]
+            assert after_text.startswith("<find>") and ext_id not in after_text and "Lanterna" not in after_text
             after_ok = live_mcp(6, "note", {"text": "Ainda ativo pg_after_red"})
             assert after_ok["result"]["structuredContent"]["memoryId"]
         finally:

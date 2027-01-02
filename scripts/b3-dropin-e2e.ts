@@ -695,7 +695,7 @@ sys.exit(rc)
   const pEnv = cleanEnv({ RELEMBRA_HOME: pStore, RELEMBRA_SCOPE: pScope });
   must(run(bloodBin, ["init"], { env: pEnv }).status === 0, "persist init failed");
   const pScript = `
-    import { readFileSync, existsSync } from "node:fs";
+    import { chmodSync, readFileSync, existsSync, statSync } from "node:fs";
     import { join } from "node:path";
     const [bloodBin, store] = process.argv.slice(1);
     const proc = Bun.spawn([bloodBin, "mcp"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -747,8 +747,22 @@ sys.exit(rc)
       if (readFileSync(fp).includes(Buffer.from("canary_p2_gone_888"))) throw new Error("canary leaked in " + fp);
     }
     const f4 = await call(7, "find", { query: "canary_p2_gone_888" });
-    if (JSON.stringify(f4).includes("canary_p2_gone_888")) throw new Error("persistent MCP served redacted memory");
-    const n2 = await call(8, "note", { text: "Survivor after redact beta_p3" });
+    const empty = f4.result?.content?.[0]?.text;
+    if (f4.result?.isError || !empty?.startsWith("<find>") || empty.includes(extId) || empty.includes("canary_p2_gone_888"))
+      throw new Error("redacted lookup must succeed without returning the note");
+    // File permissions can change without a database commit.
+    const wal = join(store, "relembra.db-wal");
+    const target = existsSync(wal) ? wal : store;
+    const mode = statSync(target).mode & 0o777;
+    chmodSync(target, mode | 0o044);
+    try {
+      const unsafe = await call(8, "find", { query: "alpha_p1" });
+      if ((!unsafe.error && !unsafe.result?.isError) || JSON.stringify(unsafe).includes("alpha_p1"))
+        throw new Error("MCP read through loose permissions");
+    } finally {
+      chmodSync(target, mode);
+    }
+    const n2 = await call(9, "note", { text: "Survivor after redact beta_p3" });
     if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after external redact");
     proc.stdin.end();
     const exit = await proc.exited;
@@ -780,7 +794,7 @@ sys.exit(rc)
     must(run("sqlite3", [join(wTs, "relembra.db"), sql]).status === 0, `seed ${id} failed`);
   }
   must(run("cp", ["-R", wTs, wBl]).status === 0, "copy wake store failed");
-  for (const bud of [14, 15, 35, 80, 150, 260, 420, 700, 9500]) {
+  for (const bud of [14, 15, 35, 80, 84, 150, 260, 420, 700, 9500]) {
     const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wTsEnv });
     const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wBlEnv });
     must(tw.status === 0 && bw.status === 0, `wake bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);

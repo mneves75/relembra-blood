@@ -26,13 +26,21 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     return rb_prepare(db, sql, stmt);
 }
 
-/* Trusted pins, uncovered notes, uncovered summaries by trust, then covered
-   memories. Untrusted rows repeat these groups last, with no pin priority.
-   Put invalid metadata first so even a tight budget cannot hide it. */
-#define CTX_WAKE(id_bytes) \
+/* A frame can hold at most ?2 entries. With at least that many trusted
+   pins or uncovered notes in a recent window, only older pins can precede
+   them. Keep all ties and invalid metadata. No bound means a full scan.
+   The window, coverage and output share one database snapshot. */
+#define CTX_INVALID(bytes) \
+    bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
+    "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000"
+#define CTX_WAKE(tier_of, bytes) \
+    ", recent AS (SELECT m.id,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
+    "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
+    "cutoff AS (SELECT min(seq) AS oldest FROM recent WHERE tier>0 AND " \
+    "(pinned OR (sources IS NULL AND id NOT IN (SELECT id FROM covered))) HAVING count(*)>=?2) " \
     "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned FROM live m " \
-    "ORDER BY CASE WHEN " id_bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
-    "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000 THEN -1 ELSE " \
+    "WHERE m.pinned OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " " \
+    "ORDER BY CASE WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
     "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC,m.id ASC LIMIT ?2"
@@ -69,8 +77,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
         return pinned_json && pinned_json->oom ? RB_ERR_IO : RB_OK;
     }
     RbStmt *s = NULL;
-    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE("octet_length(m.id)")
-                             : CTX_SQLITE_COVERAGE CTX_WAKE("length(CAST(m.id AS BLOB))");
+    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)")
+                             : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, "length(CAST(m.id AS BLOB))");
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */

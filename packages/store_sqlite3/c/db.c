@@ -54,15 +54,19 @@ int rb_db_close(RbDb *db) {
 }
 
 int rb_db_snapshot(RbDb *db) {
-    if (!db->pg || db->reading) return RB_OK;
-    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")) return db->error;
+    if (db->reading) return RB_OK;
+    if (db->pg) {
+        if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")) return db->error;
+    } else if (rb_exec_sql(db->local, "BEGIN DEFERRED") != SQLITE_OK) return RB_ERR_SQLITE;
     db->reading = 1;
-    return RB_OK;
+    int rc = db->pg ? rb_pg_current_schema(db) : rb_current_schema(db->local);
+    if (rc != RB_OK) rb_db_end_snapshot(db);
+    return rc;
 }
 
 int rb_db_end_snapshot(RbDb *db) {
     if (!db || !db->reading) return RB_OK;
-    int rc = rb_pg_exec(db, "ROLLBACK");
+    int rc = rb_db_exec(db, "ROLLBACK");
     db->reading = 0;
     return rc ? (db->error ? db->error : RB_ERR_SQLITE) : RB_OK;
 }
@@ -79,7 +83,12 @@ int rb_db_begin(RbDb *db, int timeout) {
     int rc = rb_db_end_snapshot(db);
     if (rc != RB_OK) return rc;
     if (db->error) return db->error;
-    return db->pg ? rb_pg_begin(db) : rb_begin_immediate_retry(db->local, timeout);
+    if (db->pg) return rb_pg_begin(db);
+    rc = rb_begin_immediate_retry(db->local, timeout);
+    if (rc != RB_OK) return rc;
+    rc = rb_current_schema(db->local);
+    if (rc != RB_OK) rb_exec_sql(db->local, "ROLLBACK");
+    return rc;
 }
 
 int rb_db_exec(RbDb *db, const char *sql) {

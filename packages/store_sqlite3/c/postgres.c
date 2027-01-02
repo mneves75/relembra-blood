@@ -167,7 +167,10 @@ int rb_pg_erase_lock(RbDb *db) {
 
 int rb_pg_begin_exposure(RbDb *db) {
     if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED")) return db->error;
-    return advisory(db, "exposures", 1);
+    int rc = rb_pg_current_schema(db);
+    if (!rc) rc = advisory(db, "exposures", 1);
+    if (rc) rb_pg_exec(db, "ROLLBACK");
+    return rc;
 }
 
 static int lock_store(RbDb *db) {
@@ -176,8 +179,12 @@ static int lock_store(RbDb *db) {
 }
 
 int rb_pg_begin(RbDb *db) {
-    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || lock_store(db)) return db->error;
-    return scalar(db, "SELECT " PG_NOW_MS, NULL, &db->accepted_ms);
+    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED")) return db->error;
+    int rc = rb_pg_current_schema(db);
+    if (!rc) rc = lock_store(db);
+    if (!rc) rc = scalar(db, "SELECT " PG_NOW_MS, NULL, &db->accepted_ms);
+    if (rc) rb_pg_exec(db, "ROLLBACK");
+    return rc;
 }
 
 int rb_pg_check(RbDb *db) {
@@ -239,9 +246,13 @@ static int inspect_schema(RbDb *db, int *version, int locked) {
     return RB_OK;
 }
 
-int rb_pg_reusable(RbDb *db) {
+/* Recheck ownership and version inside the transaction that uses the
+   store. A long-running MCP or SDK session can outlive a peer upgrade. */
+int rb_pg_current_schema(RbDb *db) {
     int version = 0;
-    return inspect_schema(db, &version, 0) == RB_OK && version == PG_STORE_VERSION;
+    int rc = inspect_schema(db, &version, 1);
+    if (rc != RB_OK) return rc;
+    return version == PG_STORE_VERSION ? RB_OK : RB_ERR_INTEGRITY;
 }
 
 /* Expand only the validated identifier in our fixed DDL. Values always go

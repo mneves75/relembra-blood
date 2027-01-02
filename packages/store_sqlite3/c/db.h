@@ -35,7 +35,7 @@ void rb_pg_clear(RbDb *db, PGresult *r);
 int rb_pg_rows(RbDb *db, PGresult *r);
 const char *rb_pg_value(RbDb *db, PGresult *r, int row, int col);
 const char *rb_pg_message(int rc);
-int rb_pg_reusable(RbDb *db);
+int rb_pg_current_schema(RbDb *db);
 int rb_pg_open(RbDb *db, int init, int diagnostic);
 void rb_pg_close(RbPg *pg);
 int rb_pg_begin(RbDb *db);

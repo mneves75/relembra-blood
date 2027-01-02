@@ -60,8 +60,13 @@ try {
   env.RELEMBRA_GLOBAL_SCOPE = "global";
   compare("wake", "--budget", "560");
   compare("wake", "--budget", "29");
+  json(ts, ["note", "oldest pinned row", "--pin"]);
   for (let i = 0; i < 51; i++) json(native, ["note", "dense row " + i]);
   assert.equal(compare("brief", "dense").memoryIds.length, 51);
+  env.RELEMBRA_GLOBAL_SCOPE = "";
+  // Exercise the bounded scan with an older pinned row and a changed sequence.
+  json(ts, ["supersede", first, "updated row outside the recent window"]);
+  for (const budget of [80, 180, 320]) compare("wake", "--budget", String(budget));
   console.log("Context parity:", comparisons, "CLI renderings and 3 MCP calls");
 } finally {
   rmSync(dir, { recursive: true, force: true });

@@ -1660,7 +1660,7 @@ void rb_sqlite_mcp_close(void) {
 
 static int mcp_reusable(const char *path) {
     if (!mcp_db || mcp_db->error || strcmp(path, mcp_path)) return 0;
-    if (mcp_db->pg) return rb_pg_reusable(mcp_db);
+    if (mcp_db->pg) return 1; /* Validated under the transaction lock. */
     const char *rule = NULL, *msg = NULL;
     int moved = 0;
     if (!mcp_state || rb_check_store_home_dir(path, &rule, &msg) != RB_OK ||
@@ -2145,9 +2145,11 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         RbDb *db = NULL; const char *orule = NULL, *omsg = NULL;
         int rc = mcp_acquire_db(store_path, &db, &orule, &omsg);
         if (rc != RB_OK) { rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), orule, omsg ? omsg : "open failed"); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
-        if (rb_db_snapshot(db)) {
-            mcp_release_db(db);
-            mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}"); return RB_OK;
+        rc = rb_db_snapshot(db);
+        if (rc != RB_OK) {
+            mcp_discard_db();
+            rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not open read snapshot");
+            mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
         SBuf xml; rb_sb_init(&xml);
         IdList rendered = {0};
