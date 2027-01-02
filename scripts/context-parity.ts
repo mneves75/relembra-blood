@@ -75,24 +75,32 @@ try {
   const summary = json(ts, ["summarize", "aggregate", "--of", target + "@1"]).memory.id;
   const args = ["brief", "orion", "--budget", "145"];
   assert.deepEqual(compare(...args).memoryIds, []);
-  const bad = (id: string) => {
+  const bad = (id: string, unsafeId = "") => {
     const db = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
     try {
-      db.run("UPDATE memories SET revised_at = CASE WHEN id = ? THEN 9000000000000000 ELSE noted_at END WHERE scope = ?", [id, env.RELEMBRA_SCOPE]);
+      db.run(`UPDATE memories SET revised_at = CASE
+        WHEN id = ? THEN 9000000000000000 WHEN id = ? THEN 9007199254740992 ELSE noted_at END
+        WHERE scope = ?`, [id, unsafeId, env.RELEMBRA_SCOPE]);
     } finally {
       db.close();
     }
     const results = [ts, native].map((bin) =>
       spawnSync(bin, [...args, "--json"], { cwd: dir, env, encoding: "utf8" }));
-    assert.equal(results[0].status, 3);
+    assert.equal(results[0].status, unsafeId ? 2 : 3);
     assert.equal(results[1].status, results[0].status, "invalid metadata after overflow");
     assert.deepEqual(JSON.parse(results[1].stdout), JSON.parse(results[0].stdout));
   };
   bad(summary);
   for (let i = 0; i < 4; i++) json(ts, ["note", "orion"]);
+  // The summary covers a hit that is now outside the ranked prefix.
+  bad(summary);
+  const other = json(ts, ["note", "jupiter"]).memory.id;
+  const unrelated = json(ts, ["summarize", "independent", "--of", other + "@1"]).memory.id;
+  bad("", unrelated);
+  bad(target, other);
   bad(target);
   compare("brief", "aggregate");
-  console.log("Context parity:", comparisons, "CLI renderings and 3 MCP calls");
+  console.log("Context parity:", comparisons, "CLI renderings, 5 metadata refusals and 3 MCP calls");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

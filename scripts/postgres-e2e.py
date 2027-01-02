@@ -192,6 +192,26 @@ def exercise(root):
         assert not store.exists()
         print("PASS summaries, audit, supersede, retract, redaction, pending erasure and export paging")
 
+        # The PostgreSQL path uses JSONB source expansion and locale-independent ID ordering.
+        bound = schema("brief_bound")
+        cli("init", settings=bound)
+        src = cli("note", "orion " + "x"*220, settings=bound)["memory"]["id"]
+        summary = cli("summarize", "aggregate", "--of", src + "@1", settings=bound)["memory"]["id"]
+        for _ in range(2):
+            cli("note", "orion", settings=bound)
+        sql(f"UPDATE brief_bound.memories SET revised_at=9000000000000000 WHERE id='{summary}'")
+        cli("brief", "orion", "--budget", "145", settings=bound, error="internal")
+        sql(f"UPDATE brief_bound.memories SET revised_at=noted_at WHERE id='{summary}'")
+        assert cli("brief", "orion", "--budget", "145", settings=bound)["memoryIds"] == []
+        carriers = ["client-\U0001f600", "client-\ue000"]
+        for carrier in carriers:
+            sql(f"INSERT INTO brief_bound.exposures (carrier_id,memory_id,carrier_kind,first_seen) "
+                f"VALUES ('{carrier}','{src}','agent',1)")
+        cli("redact", src, settings=bound)
+        outbox = sql(f"SELECT carriers FROM brief_bound.erasure_outbox WHERE memory_id='{src}'")
+        assert [row["id"] for row in json.loads(outbox)] == carriers
+        print("PASS bounded brief summary validation and Unicode erasure order")
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             def create(i):
                 return cli("init", settings=schema("multi"))["created"]

@@ -15,11 +15,8 @@
     "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')")
 #define CTX_PG_COVERAGE CTX_COVERAGE(CTX_PG_TIER, "jsonb_array_elements(sm.sources::jsonb) j", \
     "j->>'memoryId'", "(j->>'revision')::bigint")
-/* Compare ids as UTF-16 before LIMIT. PostgreSQL's database locale may
-   otherwise affect even ASCII punctuation. Preserve prefix ordering. */
 #define CTX_SQLITE_ID "m.id COLLATE rb_id"
-#define CTX_PG_ID "ARRAY(SELECT CASE WHEN ascii(ch) BETWEEN 57344 AND 65535 THEN ascii(ch)+1114112 " \
-    "ELSE ascii(ch) END FROM unnest(string_to_array(m.id,NULL)) AS chars(ch))"
+#define CTX_PG_ID PG_ID_ORDER("m.id")
 #define CTX_PENDING(id_order) \
     "SELECT m.id,m.scope,m.seq,m.pinned,m.noted_at,m.revision_number,m.text,m.revised_at," \
     "m.provenance,m.status,m.superseded_by,m.sources,m.origin FROM live m " \
@@ -39,6 +36,8 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
 #define CTX_INVALID(bytes) \
     bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
     "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000"
+#define CTX_UNSAFE "m.revision_number NOT BETWEEN -9007199254740991 AND 9007199254740991 " \
+    "OR m.revised_at NOT BETWEEN -9007199254740991 AND 9007199254740991"
 #define CTX_WAKE(tier_of, bytes, id_order) \
     ", recent AS (SELECT m.id,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
     "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
@@ -46,7 +45,7 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "(pinned OR (sources IS NULL AND id NOT IN (SELECT id FROM covered))) HAVING count(*)>=?2) " \
     "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned FROM live m " \
     "WHERE m.pinned OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " " \
-    "ORDER BY CASE WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
+    "ORDER BY CASE WHEN " CTX_UNSAFE " THEN -2 WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
     "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC," id_order " ASC LIMIT ?2"
@@ -117,6 +116,44 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     return db->error ? db->error : rc;
 }
 
+/* Test invalid rows against the entire posting set before selecting the visible
+   prefix. Expand sources only for invalid summaries, at the recorded revision. */
+#define CTX_BAD_BRIEF(bytes, source, id, rev) \
+    "WITH bad AS MATERIALIZED (SELECT m.position,m.sources,(" CTX_UNSAFE ") AS unsafe FROM memories m " \
+    "WHERE m.scope IN (?1,?2) AND m.status='live' AND (" CTX_INVALID(bytes) ")) " \
+    "SELECT bad.position,bad.unsafe,bad.sources IS NOT NULL,src.position FROM bad " \
+    "LEFT JOIN " source " ON true LEFT JOIN memories src ON src.id=" id " AND src.revision_number=" rev \
+    " AND src.status='live' AND src.scope IN (?1,?2)"
+
+static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *matched, int full) {
+    const char *sql = db->pg
+        ? CTX_BAD_BRIEF("octet_length(m.id)", "jsonb_array_elements(bad.sources::jsonb) j",
+                        "j->>'memoryId'", "(j->>'revision')::bigint")
+        : CTX_BAD_BRIEF("length(CAST(m.id AS BLOB))", "json_each(bad.sources) j",
+                        "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')");
+    RbStmt *s = NULL;
+    if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
+    rb_bind_text(s, 1, scopes[0]); rb_bind_text(s, 2, scopes[ns-1]);
+    int invalid = 0, fallback = 0, unsafe = 0;
+    while (rb_step(s) == SQLITE_ROW) {
+        int hit = matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 0))].used;
+        int summary = rb_int(s, 2);
+        int covers = !rb_is_null(s, 3) && matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 3))].used;
+        if (hit || covers) invalid = 1;
+        /* The TS driver converts every summary on a short result. A bad
+           match or a bad summary at the limit makes it read all live rows. */
+        if (hit || (full && summary)) fallback = 1;
+        if (rb_int(s, 1)) {
+            unsafe = 1;
+            if (summary) { rb_finalize(s); return RB_ERR_ARG; }
+        }
+    }
+    rb_finalize(s);
+    if (db->error) return db->error;
+    if (fallback && unsafe) return RB_ERR_ARG;
+    return invalid ? RB_ERR_INTERNAL : RB_OK;
+}
+
 /* A brief also includes unranked summaries that mention a ranked revision.
    Bind one JSON list to stay below both engines' statement parameter limits. */
 #define CTX_SUMMARIES(tier, source, id, rev, id_order) \
@@ -152,7 +189,7 @@ static int brief_summaries(RbDb *db, char **scopes, size_t ns, Hit *hits, size_t
         int64_t rev = rb_int(s, 2), at = rb_int(s, 3);
         int check = context_metadata(id, scope, rev, at);
         if (check != RB_OK) { rc = check; break; }
-        if (rc == RB_OK && end) rc = context_append(xml, end, ids, id, scope, rev, at, context_tier(rb_int(s, 4)), rb_text(s, 5));
+        if (rc == RB_OK) rc = context_append(xml, end, ids, id, scope, rev, at, context_tier(rb_int(s, 4)), rb_text(s, 5));
         if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
     }
     rb_finalize(s);
@@ -181,8 +218,8 @@ int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, i
         if (rc == RB_OK) rc = context_append(xml, end, ids, h->id, h->scope, h->rev, h->at, h->trust, h->text);
         if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
     }
-    if ((rc == RB_OK || rc == RB_ERR_BUDGET) && !is_find && n && n < (size_t)limit)
-        rc = brief_summaries(db, scopes, ns, hits, n, xml, rc == RB_OK ? end : 0, ids);
+    if (rc == RB_OK && !is_find && n && n < (size_t)limit)
+        rc = brief_summaries(db, scopes, ns, hits, n, xml, end, ids);
     free(hits);
     rb_sb_puts(xml, close);
     if (xml->oom) return RB_ERR_IO;

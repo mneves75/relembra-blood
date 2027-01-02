@@ -1,5 +1,10 @@
 #include "rb_internal.h"
 
+/* PostgreSQL's locale can change the order of punctuation. Compare code
+   points with U+E000..FFFF after supplementary characters, as in UTF-16. */
+#define PG_ID_ORDER(column) "ARRAY(SELECT CASE WHEN ascii(ch) BETWEEN 57344 AND 65535 THEN ascii(ch)+1114112 " \
+    "ELSE ascii(ch) END FROM unnest(string_to_array(" column ",NULL)) AS chars(ch))"
+
 /* ---- String buffer helpers ---- */
 
 void rb_sb_init(SBuf *b) { b->data = NULL; b->len = 0; b->cap = 0; b->oom = 0; }
@@ -1067,6 +1072,8 @@ typedef struct {
     SBuf ids;
 } Positions;
 
+static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *matched, int full);
+
 static PosAcc *posting(Positions *p, RbStmt *s) {
     int64_t pos = rb_int(s, 0);
     size_t i = p->cap ? pos_hash_idx(p->tab, p->cap, pos) : 0;
@@ -1183,12 +1190,7 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
 
     rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id "
                                  : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id ");
-    /* A brief validates matching metadata beyond its visible prefix. Keep
-       the ordinary find path index-only until the winners are known. */
-    if (brief) rb_sb_puts(&sql, ",m.id,m.scope,m.revision_number,m.revised_at ");
-    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope ");
-    if (brief) rb_sb_puts(&sql, "JOIN memories m ON m.position=d.position AND m.scope=d.scope AND m.status='live' ");
-    rb_sb_puts(&sql, "WHERE p.scope IN (");
+    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
     rb_sb_puts(&sql, ph.data); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
     if (sql.oom) { rc = RB_ERR_IO; goto done; }
     if (rb_prepare(db, sql.data, &s)) goto done;
@@ -1203,10 +1205,6 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
             while (rb_step(s) == SQLITE_ROW) {
                 int f = rb_int(s, 1);
                 if (f <= 0) continue;
-                if (brief) {
-                    rc = context_metadata(rb_text(s, 5), rb_text(s, 6), rb_int(s, 7), rb_int(s, 8));
-                    if (rc != RB_OK) goto done;
-                }
                 df++;
                 PosAcc *a = posting(&p, s);
                 if (!a) { rc = RB_ERR_IO; goto done; }
@@ -1218,6 +1216,10 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
         }
     }
     if (!p.count) goto done;
+    if (brief) {
+        rc = validate_brief(db, scopes, nscopes, &p, p.count >= (size_t)limit);
+        if (rc != RB_OK) goto done;
+    }
     heap = calloc(p.count, sizeof(*heap));
     if (!heap) { rc = RB_ERR_IO; goto done; }
     size_t n = 0;
@@ -1603,7 +1605,10 @@ int rb_db_redact_single_in_tx(RbDb *db, const char *memory_id,
     /* Collect exposures into erasure_outbox + erasure_pending */
     SBuf carr; rb_sb_init(&carr); rb_sb_putc(&carr, '['); int cfirst = 1;
     if (db->pg && rb_pg_erase_lock(db)) { rb_sb_free(&carr); rc = db->error; goto redact_cleanup; }
-    if (rb_prepare(db, "SELECT carrier_id, carrier_kind FROM exposures WHERE memory_id = ? ORDER BY carrier_id", &s) != SQLITE_OK) {
+    const char *carriers = db->pg
+        ? "SELECT carrier_id, carrier_kind FROM exposures WHERE memory_id = ? ORDER BY " PG_ID_ORDER("carrier_id")
+        : "SELECT carrier_id, carrier_kind FROM exposures WHERE memory_id = ? ORDER BY carrier_id COLLATE rb_id";
+    if (rb_prepare(db, carriers, &s) != SQLITE_OK) {
         rb_sb_free(&carr); rc = RB_ERR_SQLITE; goto redact_cleanup;
     }
     rb_bind_text(s, 1, memory_id);

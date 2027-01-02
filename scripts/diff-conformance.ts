@@ -478,6 +478,17 @@ try {
   });
   await rtStore.close();
 
+  // JavaScript sorts carrier IDs by UTF-16 code unit, including in the stored outbox.
+  const carrierIds = ["client-\uE000", "client-\u{1F600}"];
+  const exposures = new Database(rtDb);
+  try {
+    for (const id of carrierIds) {
+      exposures.run("INSERT INTO exposures (carrier_id,memory_id,carrier_kind,first_seen) VALUES (?,?,'agent',1)", [id, rtRoot.id]);
+    }
+  } finally {
+    exposures.close();
+  }
+
   const ptyHelper = join(dir, "pty_confirm.py");
   writeFileSync(
     ptyHelper,
@@ -520,6 +531,13 @@ sys.exit(rc)
     encoding: "utf8",
   });
   if (redProc.status !== 0) throw new Error(`blood redact failed: ${redProc.stdout} ${redProc.stderr}`);
+  const outbox = new Database(rtDb, { readonly: true });
+  try {
+    const row = outbox.query("SELECT carriers FROM erasure_outbox WHERE memory_id = ?").get(rtRoot.id) as { carriers: string };
+    assert.deepEqual(JSON.parse(row.carriers).map((c: { id: string }) => c.id), carrierIds.toSorted());
+  } finally {
+    outbox.close();
+  }
   for (const suffix of ["", "-wal", "-shm"]) {
     const f = `${rtDb}${suffix}`;
     if (!existsSync(f)) continue;
