@@ -1,0 +1,24 @@
+# bw-manifest v1
+.nojekyll
+.well-known/security.txt
+_headers
+assets/blood-boot.5adf3cdc3b94.js
+assets/blood-host.14a0cddfd520.js
+assets/blood-motion.330bb8404604.js
+assets/blood-net.a3f5ff3598bd.js
+assets/blood-tap.321feae30392.js
+assets/canvas2d.e4d8cc59fbeb.js
+assets/exhibits.52d54af2384b.wasm
+assets/site.bea6bb8730f4.css
+build-manifest.json
+en/index.html
+favicon.svg
+fonts/OpenMono-OFL.txt
+fonts/anton-OFL.txt
+fonts/anton.woff2
+fonts/openmono-brand-700.woff2
+fonts/openmono-kinky-400.woff2
+index.html
+og.png
+robots.txt
+sitemap.xml
