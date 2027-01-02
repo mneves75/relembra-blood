@@ -266,7 +266,7 @@ impl Store {
     }
 
     fn by_id(&self, id: &str) -> Result<Option<Memory>> {
-        if id.is_empty() || id.len() > 256 || id.contains([' ', '\t']) {
+        if id.is_empty() || id.len() > 128 || id.contains(char::is_whitespace) {
             return Ok(None);
         }
         let sql = format!(
@@ -423,38 +423,30 @@ impl Store {
         let mut block = Block { text: String::with_capacity(budget.min(1 << 20)), ids: Vec::new() };
         block.text.push_str(WAKE_OPEN);
         let end = budget - WAKE_CLOSE.len();
-        let mut phase = 0u8;
+        let mut index_only = false;
         for (_, _, position, id_bytes) in order {
             let start = block.text.len();
-            if phase == 0 {
-                let memory = select.query_row([position], Memory::from_row)?;
+            if start + INDEX_FRAME + id_bytes as usize > end {
+                break;
+            }
+            let memory = select.query_row([position], Memory::from_row)?;
+            if !index_only {
                 memory.push_xml(&mut block.text);
                 block.text.push('\n');
                 if block.text.len() <= end {
                     block.ids.push(memory.id);
                     continue;
                 }
-                phase = 1;
+                // Only a contiguous prefix may include full memory text.
                 block.text.truncate(start);
-                block.text.push_str("<index id=\"");
-                text::push_xml(&mut block.text, &memory.id);
-                block.text.push_str("\"/>\n");
-                if block.text.len() > end {
-                    block.text.truncate(start);
-                    break;
-                }
-            } else {
-                if start + INDEX_FRAME + id_bytes as usize > end {
-                    break;
-                }
-                let memory = select.query_row([position], Memory::from_row)?;
-                block.text.push_str("<index id=\"");
-                text::push_xml(&mut block.text, &memory.id);
-                block.text.push_str("\"/>\n");
-                if block.text.len() > end {
-                    block.text.truncate(start);
-                    break;
-                }
+                index_only = true;
+            }
+            block.text.push_str("<index id=\"");
+            text::push_xml(&mut block.text, &memory.id);
+            block.text.push_str("\"/>\n");
+            if block.text.len() > end {
+                block.text.truncate(start);
+                break;
             }
         }
         block.text.push_str(WAKE_CLOSE);

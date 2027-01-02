@@ -11,6 +11,25 @@ const char *rb_store_label(const char *path) {
     return rb_backend() == RB_POSTGRES ? "postgres" : path;
 }
 
+/* JavaScript compares UTF-16 code units. In UTF-8, only the leading bytes
+   EE and EF (U+E000..U+FFFF) need moving past supplementary characters.
+   The first differing byte decides, including within a shared prefix. */
+static int id_byte(unsigned char c) {
+    return c == 0xee || c == 0xef ? c + 7 : c;
+}
+
+static int id_order(void *unused, int na, const void *a, int nb, const void *b) {
+    (void)unused;
+    const unsigned char *x = a, *y = b;
+    for (int i = 0; i < na && i < nb; i++)
+        if (x[i] != y[i]) return id_byte(x[i]) - id_byte(y[i]);
+    return na - nb;
+}
+
+int rb_id_compare(const char *a, const char *b) {
+    return id_order(NULL, (int)strlen(a), a, (int)strlen(b), b);
+}
+
 static int open_store(const char *path, int init, int timeout, int *fallback, int diagnostic,
                       RbDb **out, const char **rule, const char **msg) {
     *out = NULL;
@@ -22,6 +41,10 @@ static int open_store(const char *path, int init, int timeout, int *fallback, in
         case RB_LOCAL:
             rc = timeout ? rb_local_read(path, timeout, &db->local, fallback, diagnostic)
                          : rb_open_hardened_db(path, init, &db->local, rule, msg);
+            if (rc == RB_OK && sqlite3_create_collation(db->local, "rb_id", SQLITE_UTF8, NULL, id_order) != SQLITE_OK) {
+                sqlite3_close(db->local);
+                rc = RB_ERR_SQLITE;
+            }
             break;
         case RB_POSTGRES:
             rc = rb_pg_open(db, init, diagnostic);
@@ -54,21 +77,19 @@ int rb_db_close(RbDb *db) {
 }
 
 int rb_db_snapshot(RbDb *db) {
-    if (!db->pg || db->reading) return RB_OK;
-    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")) return db->error;
+    if (db->reading) return RB_OK;
+    if (db->pg) {
+        if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")) return db->error;
+    } else if (rb_exec_sql(db->local, "BEGIN DEFERRED") != SQLITE_OK) return RB_ERR_SQLITE;
     db->reading = 1;
-    int sc = rb_pg_current_schema(db);
-    if (sc != RB_OK) {
-        rb_pg_exec(db, "ROLLBACK");
-        db->reading = 0;
-        return sc;
-    }
-    return RB_OK;
+    int rc = db->pg ? rb_pg_current_schema(db) : rb_current_schema(db->local);
+    if (rc != RB_OK) rb_db_end_snapshot(db);
+    return rc;
 }
 
 int rb_db_end_snapshot(RbDb *db) {
     if (!db || !db->reading) return RB_OK;
-    int rc = rb_pg_exec(db, "ROLLBACK");
+    int rc = rb_db_exec(db, "ROLLBACK");
     db->reading = 0;
     return rc ? (db->error ? db->error : RB_ERR_SQLITE) : RB_OK;
 }
@@ -82,20 +103,15 @@ int rb_db_commit(RbDb *db, int rc) {
 
 int rb_db_begin(RbDb *db, int timeout) {
     /* A reader recording an exposure must see redactions after its snapshot. */
-    if (db->reading) {
-        if (rb_pg_exec(db, "ROLLBACK")) return db->error;
-        db->reading = 0;
-    }
+    int rc = rb_db_end_snapshot(db);
+    if (rc != RB_OK) return rc;
     if (db->error) return db->error;
     if (db->pg) return rb_pg_begin(db);
-    int rc = rb_begin_immediate_retry(db->local, timeout);
+    rc = rb_begin_immediate_retry(db->local, timeout);
     if (rc != RB_OK) return rc;
-    int sc = rb_current_schema(db->local);
-    if (sc != RB_OK) {
-        rb_exec_sql(db->local, "ROLLBACK");
-        return sc;
-    }
-    return RB_OK;
+    rc = rb_current_schema(db->local);
+    if (rc != RB_OK) rb_exec_sql(db->local, "ROLLBACK");
+    return rc;
 }
 
 int rb_db_exec(RbDb *db, const char *sql) {

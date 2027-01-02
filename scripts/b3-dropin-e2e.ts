@@ -95,7 +95,7 @@ try {
       `scope mismatch for ${l.name}: ts=${JSON.stringify({ s: tj.scope, g: tj.globalScope })} blood=${JSON.stringify({ s: bj.scope, g: bj.globalScope })}`,
     );
   }
-  console.log("PASS 1/9: scope parity across 5 git layouts");
+  console.log("PASS 1/12: scope parity across 5 git layouts");
 
   // ------------------------------------------------------------------
   // 2. Real relembra-agy-hook E2E (project + global + handoff hint)
@@ -140,7 +140,7 @@ try {
       sysMsg.includes("Pending work in this checkout"),
     `relembra-agy-hook missing expected content: ${agyOut.stdout}`,
   );
-  console.log("PASS 2/9: real relembra-agy-hook E2E");
+  console.log("PASS 2/12: real relembra-agy-hook E2E");
 
   // ------------------------------------------------------------------
   // 3. relembra hook --budget 1800, fail-open, and --status-only
@@ -166,7 +166,7 @@ try {
     env: cleanEnv({ RELEMBRA_HOME: agyStore, RELEMBRA_GLOBAL_SCOPE: "" }),
   });
   must(hookNoScope.status === 0, `hook did not fail open on missing scope: ${hookNoScope.status}`);
-  console.log("PASS 3/9: hook --budget, --status-only, and fail-open");
+  console.log("PASS 3/12: hook --budget, --status-only, and fail-open");
 
   // ------------------------------------------------------------------
   // 4. Real relembra-sim.ts E2E with Blood first on PATH
@@ -200,7 +200,7 @@ try {
     Array.isArray(histArr) && histArr.length === 1 && histArr[0].round === roundUuid && histArr[0].result === "win",
     `relembra-sim.ts history mismatch: ${simHist.stdout}`,
   );
-  console.log("PASS 4/9: real relembra-sim.ts E2E");
+  console.log("PASS 4/12: real relembra-sim.ts E2E");
 
   // ------------------------------------------------------------------
   // 5. Real Fleet relembra-sync E2E (bind, export, import x2, health)
@@ -238,7 +238,7 @@ try {
   must(sHl.status === 0, `sync health failed: ${sHl.stderr}`);
   const hl = JSON.parse(sHl.stdout);
   must(hl.integrity === "ok" && hl.memories >= 1 && hl.policy_override_hits.count === 0, `sync health unexpected: ${sHl.stdout}`);
-  console.log("PASS 5/9: real relembra-sync E2E (CRDT idempotent)");
+  console.log("PASS 5/12: real relembra-sync E2E (CRDT idempotent)");
 
   // ------------------------------------------------------------------
   // 6. Bidirectional handoff interop + hook hint + TTL expiry
@@ -275,7 +275,7 @@ try {
   must(expSql.status === 0, `sqlite3 expire failed: ${expSql.stderr}`);
   const hoExp = run(bloodBin, ["handoff", "resume", "--json"], { cwd: gHttps, env: hoEnv });
   must(hoExp.status !== 0, `expired handoff should not resume: ${hoExp.stdout}`);
-  console.log("PASS 6/9: bidirectional handoff interop + hook hint + TTL expiry");
+  console.log("PASS 6/12: bidirectional handoff interop + hook hint + TTL expiry");
 
   // ------------------------------------------------------------------
   // 7. Full MCP stdio E2E (all 10 tools + both protocol eras)
@@ -357,7 +357,7 @@ try {
   for (const ln of seq3.stdout.trim().split("\n").filter(Boolean)) r3.set(JSON.parse(ln).id, JSON.parse(ln));
   must(!r3.get(1)?.error && !r3.get(1)?.result?.isError, `mcp10 retract failed: ${JSON.stringify(r3.get(1))}`);
   must(!r3.get(2)?.error && !r3.get(2)?.result?.isError, `mcp10 handoff_done failed: ${JSON.stringify(r3.get(2))}`);
-  console.log("PASS 7/9: full MCP stdio E2E (all 10 tools + dual-era)");
+  console.log("PASS 7/12: full MCP stdio E2E (all 10 tools + dual-era)");
 
   // ------------------------------------------------------------------
   // 8. Owner-trust TTY gate E2E (non-TTY refusal + real PTY confirm + default-trust supersede of owner note)
@@ -436,7 +436,7 @@ sys.exit(rc)
   must(ptySup.status === 0, `PTY supersede of owner note with default trust failed (${ptySup.status}): ${ptySup.stdout}`);
   const supJson = JSON.parse(ptySup.stdout.slice(ptySup.stdout.indexOf('{"ok":true'))).data.memory;
   must(supJson.revision.provenance.trust === "agent" && supJson.status === "live", `PTY supersede trust mismatch: ${JSON.stringify(supJson)}`);
-  console.log("PASS 8/9: owner-trust TTY gate + default-trust supersede of owner note");
+  console.log("PASS 8/12: owner-trust TTY gate + default-trust supersede of owner note");
 
   // ------------------------------------------------------------------
   // 9. Strictly read-only check on a synthetic TS database
@@ -465,7 +465,7 @@ sys.exit(rc)
     `live check mismatch: ts=[${tsMin},${tsMax}] blood=${JSON.stringify(bChkData)}`,
   );
   const tsCount = bChkData.memories;
-  console.log(`PASS 9/9: synthetic TS read-only check (memories=${tsCount}, mtime unchanged)`);
+  console.log(`PASS 9/12: synthetic TS read-only check (memories=${tsCount}, mtime unchanged)`);
 
   // ------------------------------------------------------------------
   // 10. Round-1 review regressions: C1 owner-redact import refusal, C2 concurrent redact, M4 float cursor, M7 hook fail-open
@@ -561,7 +561,7 @@ sys.exit(rc)
   // M7: hook --unknown-flag must fail open with exit 0
   const m7Out = run(bloodBin, ["hook", "--unknown-flag"], { env: c2Env });
   must(m7Out.status === 0, `M7 hook --unknown-flag exited ${m7Out.status}: ${m7Out.stderr}`);
-  console.log("PASS 10/11: Round-1 regressions (C1, C2, M4, M7)");
+  console.log("PASS 10/12: Round-1 regressions (C1, C2, M4, M7)");
 
   // ------------------------------------------------------------------
   // 11. Round-2 regressions: H2 cascade redact, H3 supersede rules, M2 OptMem, M6 MCP batch, M7 bad budget
@@ -695,7 +695,7 @@ sys.exit(rc)
   const pEnv = cleanEnv({ RELEMBRA_HOME: pStore, RELEMBRA_SCOPE: pScope });
   must(run(bloodBin, ["init"], { env: pEnv }).status === 0, "persist init failed");
   const pScript = `
-    import { readFileSync, existsSync, chmodSync } from "node:fs";
+    import { chmodSync, readFileSync, existsSync, statSync } from "node:fs";
     import { join } from "node:path";
     const [bloodBin, store] = process.argv.slice(1);
     const proc = Bun.spawn([bloodBin, "mcp"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -747,25 +747,23 @@ sys.exit(rc)
       if (readFileSync(fp).includes(Buffer.from("canary_p2_gone_888"))) throw new Error("canary leaked in " + fp);
     }
     const f4 = await call(7, "find", { query: "canary_p2_gone_888" });
-    if (f4.error || !f4.result || f4.result.isError) throw new Error("f4 returned error: " + JSON.stringify(f4));
-    const f4Content = f4.result.content;
-    if (!Array.isArray(f4Content) || f4Content.length === 0 || typeof f4Content[0]?.text !== "string") {
-      throw new Error("f4 missing text content: " + JSON.stringify(f4));
+    const empty = f4.result?.content?.[0]?.text;
+    if (f4.result?.isError || !empty?.startsWith("<find>") || empty.includes(extId) || empty.includes("canary_p2_gone_888"))
+      throw new Error("redacted lookup must succeed without returning the note");
+    // File permissions can change without a database commit.
+    const wal = join(store, "relembra.db-wal");
+    const target = existsSync(wal) ? wal : store;
+    const mode = statSync(target).mode & 0o777;
+    chmodSync(target, mode | 0o044);
+    try {
+      const unsafe = await call(8, "find", { query: "alpha_p1" });
+      if ((!unsafe.error && !unsafe.result?.isError) || JSON.stringify(unsafe).includes("alpha_p1"))
+        throw new Error("MCP read through loose permissions");
+    } finally {
+      chmodSync(target, mode);
     }
-    const f4Text = f4Content[0].text;
-    if (f4Text.includes(extId) || f4Text.includes("canary_p2_gone_888")) {
-      throw new Error("persistent MCP served redacted memory: " + f4Text);
-    }
-    // Unconditional sidecar/dir mode check on every acquisition, without changing data_version.
-    const walPath = join(store, "relembra.db-wal");
-    const targetModePath = existsSync(walPath) ? walPath : store;
-    const origMode = targetModePath === store ? 0o700 : 0o600;
-    chmodSync(targetModePath, targetModePath === store ? 0o755 : 0o644);
-    const badMode = await call(8, "find", { query: "alpha_p1" });
-    chmodSync(targetModePath, origMode);
-    if (!badMode.error && !badMode.result?.isError) throw new Error("loose mode was not refused: " + JSON.stringify(badMode));
     const n2 = await call(9, "note", { text: "Survivor after redact beta_p3" });
-    if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after mode recovery");
+    if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after external redact");
     proc.stdin.end();
     const exit = await proc.exited;
     if (exit !== 0) throw new Error("mcp exit " + exit);
@@ -787,6 +785,9 @@ sys.exit(rc)
     ["id-pin-1", 10, 1, "agent", "Pinned alpha & <tag>"],
     ["id-norm-café", 5, 0, "agent", "Normal UTF-8 id"],
     ["id-norm-1", 5, 0, "agent", "Normal one"],
+    // UTF-16 orders the surrogate pair before U+E000, unlike UTF-8 byte order.
+    ["id-\uE000", 8, 0, "agent", "Private-use character"],
+    ["id-\u{1F600}", 8, 0, "agent", "Supplementary character"],
     ["id-unt-1", 99, 1, "untrusted", "Untrusted pinned goes last"],
     ["id-a&b", 7, 0, "agent", "Escaped id row"],
   ] as const;
@@ -796,6 +797,10 @@ sys.exit(rc)
     must(run("sqlite3", [join(wTs, "relembra.db"), sql]).status === 0, `seed ${id} failed`);
   }
   must(run("cp", ["-R", wTs, wBl]).status === 0, "copy wake store failed");
+  const expectedPending = run(tsBin, ["pending", "--json"], { env: wTsEnv });
+  const actualPending = run(bloodBin, ["pending", "--json"], { env: wBlEnv });
+  must(expectedPending.status === 0 && actualPending.status === 0, "pending lookup failed");
+  must(actualPending.stdout === expectedPending.stdout, "pending id tie-break differs from TypeScript");
   for (const bud of [14, 15, 35, 80, 84, 150, 260, 420, 700, 9500]) {
     const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wTsEnv });
     const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wBlEnv });
@@ -820,29 +825,6 @@ sys.exit(rc)
     must(tw.status === 0 && bw.status === 0, `wakesum bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
     must(bw.stdout === tw.stdout, `wakesum parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
   }
-  // UTF-16 tie-break parity: U+1F600 (D83D DE00) must sort before U+E000 even though UTF-8 puts E000 first.
-  const wuScope = "b3/wake-u16";
-  const wuTs = join(work, "wakeu16-ts");
-  const wuBl = join(work, "wakeu16-bl");
-  const wuTsEnv = cleanEnv({ RELEMBRA_HOME: wuTs, RELEMBRA_SCOPE: wuScope });
-  const wuBlEnv = cleanEnv({ RELEMBRA_HOME: wuBl, RELEMBRA_SCOPE: wuScope });
-  must(run(tsBin, ["init"], { env: wuTsEnv }).status === 0, "wakeu16 init failed");
-  const u16Rows = [
-    ["id-\uE000", 10, "BMP PUA inserted first"],
-    ["id-\u{1F600}", 10, "Astral emoji sorts first in UTF-16"],
-  ] as const;
-  for (const [id, seq, text] of u16Rows) {
-    const prov = JSON.stringify({ agent: "t", harness: "cli", model: "m", host: "h", trust: "agent", opId: `op-${id}` });
-    const sql = `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('${id}', '${wuScope}', ${seq}, 0, 1700000000000, 1, '${text}', 1700000000000, '${prov}', 'live');`;
-    must(run("sqlite3", [join(wuTs, "relembra.db"), sql]).status === 0, `seed u16 failed`);
-  }
-  must(run("cp", ["-R", wuTs, wuBl]).status === 0, "copy wakeu16 store failed");
-  for (const bud of [80, 9500]) {
-    const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wuTsEnv });
-    const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wuBlEnv });
-    must(tw.status === 0 && bw.status === 0, `wakeu16 bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
-    must(bw.stdout === tw.stdout, `wakeu16 parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
-  }
   // Corrupt trailing-row metadata must fail wake even after the index phase overflows into validate.
   for (const [label, colSql] of [
     ["bad-at", `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('id-bad-at', '${wScope}', 1, 0, 1700000000000, 1, 'Out of range date', 9999999999999999, '{"agent":"t","harness":"cli","model":"m","host":"h","trust":"agent","opId":"op-bad-at"}', 'live');`],
@@ -855,9 +837,11 @@ sys.exit(rc)
     must(run("cp", ["-R", bt, bb]).status === 0, `copy ${label} bl failed`);
     const tw = run(tsBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bt, RELEMBRA_SCOPE: wScope }) });
     const bw = run(bloodBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bb, RELEMBRA_SCOPE: wScope }) });
-    must(tw.status !== 0 && bw.status !== 0, `${label} was not refused: ts=${tw.status} bl=${bw.status}`);
+    must(tw.status === (label === "bad-at" ? 2 : 3) && bw.status === tw.status && bw.stdout === tw.stdout,
+      `${label} refusal differs from TypeScript`);
   }
-  console.log("PASS 12/12: persistent MCP reuse + mode check + WAL scrub + wake phases/summary/u16/validate parity");
+
+  console.log("PASS 12/12: persistent MCP reuse + WAL scrub + wake tie-break/UTF-8/XML parity");
 
   console.log(JSON.stringify({ ok: true, passed: 12, total: 12, liveMemories: tsCount }));
 } finally {

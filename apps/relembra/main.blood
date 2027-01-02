@@ -1,6 +1,6 @@
 namespace relembra_cli
 
-priv const CLI_VERSION: str = "0.5.1"
+priv const CLI_VERSION: str = "0.6.0"
 
 priv struct ScopeInfo {
     ok: bool
@@ -629,12 +629,11 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 store_sqlite3.exit_code(2)
                 return
             }
-            match core.check_text(args[1]) {
-                .None => write_line("{\"ok\":true,\"violation\":null}")?,
-                .Some(rule) => {
-                    let rname = core.guard_rule_str(rule)
-                    write_line("{\"ok\":true,\"violation\":\"${rname}\"}")?
-                },
+            let rule = store_sqlite3.guard_check(args[1])?
+            if rule.is_empty() {
+                write_line("{\"ok\":true,\"violation\":null}")?
+            } else {
+                write_line("{\"ok\":true,\"violation\":\"${rule}\"}")?
             }
             return
         }
@@ -651,6 +650,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
             }
             let runs = std.num.parse_i64(args[2]) catch { _ => 50 }
             let r = store_sqlite3.bench_find(sc.store_path, sc.session, args[1], runs)?
+            if r.code != 0 { emit_store_err(true, r.json)?; return }
             write_line(r.json)?
             return
         }

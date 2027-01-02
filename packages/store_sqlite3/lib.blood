@@ -3,9 +3,10 @@ namespace store_sqlite3
 extern service RbSqlite {
     fn now_ms() -> i64 = "rb_sqlite_now_ms";
     fn exit_code(code: i64) = "rb_sqlite_exit";
+    fn guard_check(text: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_guard_check";
     fn init_store(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_init_store";
-    fn mcp_open(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_mcp_open";
     fn mcp_close() = "rb_sqlite_mcp_close";
+    fn mcp_open(path: std.ffi.CStr, mut out: [u8]) -> i64 = "rb_sqlite_mcp_open";
     fn bench_find(
         path: std.ffi.CStr,
         scope: std.ffi.CStr,
@@ -277,6 +278,15 @@ pub fn exit_code(code: i64) needs { RbSqlite } { RbSqlite.exit_code(code) }
 pub fn store_stdio_loop() -> i64 needs { RbSqlite } { RbSqlite.store_stdio_loop() }
 pub fn eval_stdio_loop() -> i64 needs { RbSqlite } { RbSqlite.eval_stdio_loop() }
 
+pub fn guard_check(text: str) -> str needs { RbSqlite } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let t = std.ffi.CStr.from_str(text)?
+        let out = Vec.filled<u8>(64, 0)
+        let rc = RbSqlite.guard_check(t, mut out.items.slice_mut(0, 64))
+        decode_buf(out.view_of(), rc).json
+    }
+}
+
 pub fn init_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
     provide { std.mem.Arena } {
         let p = std.ffi.CStr.from_str(path)?
@@ -286,6 +296,10 @@ pub fn init_store(path: str) -> StoreResult needs { RbSqlite } fails { std.Malfo
     }
 }
 
+pub fn mcp_close() needs { RbSqlite } {
+    RbSqlite.mcp_close()
+}
+
 pub fn mcp_open(path: str) -> StoreResult needs { RbSqlite } fails { std.Malformed } {
     provide { std.mem.Arena } {
         let p = std.ffi.CStr.from_str(path)?
@@ -293,10 +307,6 @@ pub fn mcp_open(path: str) -> StoreResult needs { RbSqlite } fails { std.Malform
         let rc = RbSqlite.mcp_open(p, mut out.items.slice_mut(0, 4096))
         decode_buf(out.view_of(), rc)
     }
-}
-
-pub fn mcp_close() needs { RbSqlite } {
-    RbSqlite.mcp_close()
 }
 
 pub fn bench_find(path: str, scope: str, query: str, runs: i64) -> StoreResult needs { RbSqlite } fails { std.Malformed } {

@@ -2,7 +2,7 @@
 namespace site
 
 /// Where a claim's evidence lives in the repository.
-pub fn source(path: str) -> str { "$REPO/blob/main/$path" }
+pub fn source(path: str) -> str { "$REPO/blob/v$VERSION/$path" }
 
 // ── Two databases ───────────────────────────────────────────────────────────
 

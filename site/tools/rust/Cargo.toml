@@ -14,6 +14,9 @@ rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
 rustix = { version = "1.1", features = ["process", "system"] }
 serde_json = "1"
 sha2 = "0.11"
+# Match the Unicode 17 tables used for native search.
+unicode-normalization = "=0.1.25"
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
 
 [profile.release]
 codegen-units = 1

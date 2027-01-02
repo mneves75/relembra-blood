@@ -96,8 +96,7 @@ static int begin(Session *s, const JVal *args, SBuf *out) {
     if (s->mode == EXPOSURE && db->pg) return rb_pg_begin_exposure(db);
     int rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
     if (rc) return rc;
-    if (db->local) return rb_current_schema(db->local);
-    rb_sb_i64(out, db->accepted_ms);
+    if (db->pg) rb_sb_i64(out, db->accepted_ms);
     return RB_OK;
 }
 

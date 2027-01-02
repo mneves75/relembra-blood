@@ -27,6 +27,7 @@ pub struct Graph {
     pub trace: Vec<u64>
     pub depth: u64
     pub widest: u64
+    pub widths: Vec<u64>
     /// What the checker itself decided about the same model.
     pub proved: bool
     pub states: u64
@@ -90,11 +91,12 @@ fn walk<M: verify.Model<S, A> + std.Clone, S: std.Clone + std.Eq + std.Hash, A: 
         at += 1u64
     }
     for i in 0..g.nodes.len() {
-        let row: u64 = 0u64
-        for k in 0..i { if g.nodes[k].depth == g.nodes[i].depth { row += 1u64 } }
-        g.nodes[i].row = row
-        g.depth = most(g.depth, g.nodes[i].depth)
-        g.widest = most(g.widest, row + 1u64)
+        let depth = g.nodes[i].depth
+        if depth == g.widths.len() { g.widths.push(0u64) }
+        g.nodes[i].row = g.widths[depth]
+        g.widths[depth] += 1u64
+        g.depth = most(g.depth, depth)
+        g.widest = most(g.widest, g.widths[depth])
     }
     if end is .Some(e) {
         let back: Vec<u64> = []
@@ -186,8 +188,7 @@ pub fn models_picture(s: ModelsState, h: u64) -> Raster {
     let span = w.to_f32() - p - 2.0
     for i in 0..g.nodes.len() {
         let n = g.nodes[i]
-        let count: u64 = 0u64
-        for k in 0..g.nodes.len() { if g.nodes[k].depth == n.depth { count += 1u64 } }
+        let count = g.widths[n.depth]
         xs.push(p / 2.0 + 1.0 + span * n.depth.to_f32() / most(g.depth, 1u64).to_f32())
         ys.push(h.to_f32() * (n.row.to_f32() + 0.5) / count.to_f32())
     }

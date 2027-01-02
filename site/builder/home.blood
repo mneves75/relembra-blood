@@ -20,7 +20,7 @@ fn os_panel(id: str, name: str, on: bool, en: bool, text: str, note: str, mut v:
     }
 }
 
-fn opening(a: Assets, en: bool, mut v: web.View<()>) {
+fn opening(a: Assets, kb: u64, en: bool, mut v: web.View<()>) {
     v.cls("section", "opening") { v =>
         v.cls("h1", "wordmark") { v =>
             mark(mut v)
@@ -28,8 +28,8 @@ fn opening(a: Assets, en: bool, mut v: web.View<()>) {
         }
         v.cls("p", "lead") { v =>
             marked(pick(en,
-                "memória [PERMANENTE] para agentes de código. o que um aprende, o próximo já sabe. um binário [NATIVO] de 680 KB, com [CLI] e [SERVIDOR MCP], que guarda em [SQLITE] ou [POSTGRESQL].",
-                "[PERMANENT] memory for coding agents. what one learns, the next already knows. a [NATIVE] 680 KB binary with a [CLI] and an [MCP SERVER], storing in [SQLITE] or [POSTGRESQL]."), mut v)
+                "memória [PERMANENTE] para agentes de código. o que um aprende, o próximo já sabe. um binário [NATIVO] de $kb KB, com [CLI] e [SERVIDOR MCP], que guarda em [SQLITE] ou [POSTGRESQL].",
+                "[PERMANENT] memory for coding agents. what one learns, the next already knows. a [NATIVE] $kb KB binary with a [CLI] and an [MCP SERVER], storing in [SQLITE] or [POSTGRESQL]."), mut v)
         }
         v.cls("p", "lead quiet-text") { v =>
             marked(pick(en,
@@ -66,8 +66,8 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
         id: pick(en, "velocidade", "speed"),
         title: pick(en, "abre num instante", "opens at once"),
         text: pick(en,
-            "todo começo de sessão chama o binário a frio. a frio e ao gravar pelo MCP, o Blood ganha da referência em TypeScript e encosta na versão em Rust, inclusive no wake com 20 mil memórias. na busca quente pelo MCP, as outras duas ainda respondem antes. os três leram cópias do mesmo banco.",
-            "every session starts by calling the binary cold. cold and on MCP writes, Blood beats the TypeScript reference and stays close to the Rust version, including wake with 20,000 memories. on warm MCP search, the other two still answer sooner. all three read copies of one store."),
+            "quanto tempo leva para buscar uma nota entre 20 mil? compare a primeira busca com outra feita pelo servidor MCP já aberto. as três versões usam cópias do mesmo banco.",
+            "how long does it take to find a note among 20,000? compare the first search with a call to an open MCP server. all three versions use copies of the same store."),
         link: pick(en, "amostras brutas", "raw samples"),
         href: source("site/data/bench.json"),
     }, mut v) { v =>
@@ -90,10 +90,10 @@ fn fast(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
             v.text(".")
         }
         v.cls("p", "caption") { v =>
-            v.link("$REPO/tree/main/site/tools/rust", class: "inline") { v => v.text(pick(en, "a versão em Rust", "the Rust version")) }
+            v.link("$REPO/tree/v$VERSION/site/tools/rust", class: "inline") { v => v.text(pick(en, "a versão em Rust", "the Rust version")) }
             v.text(pick(en,
-                " foi feita só para esta medição: tem apenas os comandos medidos e dá as mesmas respostas. os números não comparam só linguagens. os três mantêm o banco aberto no MCP e, no wake, leem só as linhas que podem caber. o Blood fala com o SQLite por uma camada em C e verifica o arquivo do banco entre chamadas do MCP.",
-                " was made only for this measurement: it has just the measured commands and gives the same answers. the numbers compare more than languages. all three keep the store open in MCP and, on wake, read in full only the memories that might fit. Blood talks to SQLite through a layer in C and checks the store file between MCP calls."))
+                " cobre apenas os comandos medidos. antes de contar o tempo, o script compara os resultados da busca, as pontuações e o texto do wake. o Blood acessa o SQLite em C e mantém a conexão aberta entre chamadas do MCP.",
+                " covers only the commands measured here. before timing, the script compares search results, scores and wake text. Blood uses C to access SQLite and keeps the connection open between MCP calls."))
         }
     }
 }
@@ -106,12 +106,12 @@ fn search(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
             "agente escreve sem acento e no plural errado. a busca dobra as duas pontas, pesa cada palavra com BM25 e devolve a melhor linha primeiro.",
             "agents drop accents and miss plurals. search folds both sides, weighs each word with BM25 and returns the best line first."),
         link: pick(en, "o tokenizador", "the tokenizer"),
-        href: source("packages/core/lib.blood"),
+        href: source("packages/store_sqlite3/c/terms.h"),
     }, mut v) { v =>
         v.mount(ra.search_app().with(search_props(d.search, en)), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
         v.cls_text("p", "caption", pick(en,
-            "o mesmo tokenizador do binário, rodando no seu aparelho. as notas batem com as gravadas da v$VERSION.",
-            "the same tokenizer and stemmer the binary ships, running on your device. scores match those recorded from v$VERSION."))
+            "esta demonstração roda no seu aparelho. a ordem e as pontuações das buscas de exemplo conferem com a v$VERSION.",
+            "this demo runs on your device. rankings and scores for the sample searches match v$VERSION."))
     }
 }
 
@@ -123,12 +123,12 @@ fn guard(a: Assets, en: bool, mut v: web.View<()>) {
             "cabe em 280 bytes ou não entra. credenciais em formatos conhecidos e caracteres escondidos param na porta, antes de chegar ao banco.",
             "it fits in 280 bytes or it stays out. credentials in known formats and hidden characters stop at the door, before the database."),
         link: pick(en, "as regras", "the rules"),
-        href: source("packages/core/lib.blood"),
+        href: source("packages/store_sqlite3/c/guard.h"),
     }, mut v) { v =>
         v.mount(ra.guard_app().with(.{ en }), src: a.wasm, build_id: VERSION, boot: .Visible, class: "island")
         v.cls_text("p", "caption", pick(en,
-            "a função de verificação do próprio produto, rodando no seu aparelho. ela não reconhece toda senha: continue guardando segredos no cofre. nada do que você digita sai daqui.",
-            "the product's own check, running on your device. it cannot recognise every password, so keep secrets in a vault. nothing you type leaves it."))
+            "digite apenas exemplos fictícios. esta demonstração local cobre algumas regras da CLI. nenhuma verificação reconhece toda senha.",
+            "use made-up examples only. this local demo covers a subset of the CLI rules. no check can recognise every password."))
     }
 }
 
@@ -188,7 +188,7 @@ pub fn home(a: Assets, d: Data, en: bool, mut v: web.View<()>) {
     v.cls("div", "sheet") { v =>
         top_bar(a, en, mut v)
         v.el("main", class: "page") { v =>
-            opening(a, en, mut v)
+            opening(a, (d.bench.implementations[0].bytes + 500u64) / 1000u64, en, mut v)
             fast(a, d, en, mut v)
             search(a, d, en, mut v)
             guard(a, en, mut v)

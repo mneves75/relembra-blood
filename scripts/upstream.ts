@@ -10,6 +10,9 @@ if (!existsSync(resolve(ts, "test/blood.test.ts"))) {
 }
 const env = { ...process.env, RELEMBRA_BINARY: binary, RELEMBRA_REQUIRE_BINARY: "1",
   RELEMBRA_BLOOD_TEST_BINARY: binary, RELEMBRA_SKIP_POSTGRES: "0" };
-execFileSync("bun", ["test", "./test/cli"], { cwd: ts, env, stdio: "inherit" });
+const release = resolve(import.meta.dir, "upstream-version.ts");
+// The reference tracks exercised commands in a module-level Set. Help flags
+// must not leak into the command coverage check when file order changes.
+execFileSync("bun", ["test", "--isolate", "--preload", release, "./test/cli"], { cwd: ts, env, stdio: "inherit" });
 execFileSync("scripts/with-postgres.sh", ["bun", "test", "./test/blood.test.ts"],
   { cwd: ts, env, stdio: "inherit" });

@@ -54,7 +54,7 @@ fi
 
 lto=(--lto full)
 [ -n "${SITE_FAST:-}" ] && lto=()
-"$BLOOD" build ra.bw_call -o target/exhibits.wasm --emit cdylib --target wasm32-unknown-unknown --opt 2 ${lto[@]+"${lto[@]}"}
+"$BLOOD" build ra.bw_call -o target/exhibits.wasm --emit cdylib --target wasm32-unknown-unknown --opt z ${lto[@]+"${lto[@]}"}
 "$BLOOD" build site.main -o target/site-build
 ./target/site-build dist
 echo "site: built $(pwd)/dist. Preview with: python3 -m http.server -d site/dist 4173"

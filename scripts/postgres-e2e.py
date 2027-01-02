@@ -161,12 +161,9 @@ def exercise(root):
             assert ext_id in json.dumps(live_mcp(4, "find", {"query": "pg_live_99"}))
             cli("redact", ext_id)
             after_red = live_mcp(5, "find", {"query": "pg_live_99"})
-            assert "error" not in after_red and not after_red.get("result", {}).get("isError"), after_red
-            content = after_red.get("result", {}).get("content")
-            assert isinstance(content, list) and content and isinstance(content[0], dict), after_red
-            after_text = content[0].get("text")
-            assert isinstance(after_text, str), after_red
-            assert ext_id not in after_text and "Lanterna" not in after_text, after_red
+            assert not after_red["result"].get("isError"), after_red
+            after_text = after_red["result"]["content"][0]["text"]
+            assert after_text.startswith("<find>") and ext_id not in after_text and "Lanterna" not in after_text
             after_ok = live_mcp(6, "note", {"text": "Ainda ativo pg_after_red"})
             assert after_ok["result"]["structuredContent"]["memoryId"]
         finally:
@@ -194,6 +191,48 @@ def exercise(root):
         assert cli("check")["erasurePending"]["work"] > 0
         assert not store.exists()
         print("PASS summaries, audit, supersede, retract, redaction, pending erasure and export paging")
+
+        # The PostgreSQL path uses JSONB source expansion and locale-independent ID ordering.
+        bound = schema("brief_bound")
+        cli("init", settings=bound)
+        src = cli("note", "orion " + "x"*220, settings=bound)["memory"]["id"]
+        summary = cli("summarize", "aggregate", "--of", src + "@1", settings=bound)["memory"]["id"]
+        for _ in range(2):
+            cli("note", "orion", settings=bound)
+        sql(f"UPDATE brief_bound.memories SET revised_at=9000000000000000 WHERE id='{summary}'")
+        cli("brief", "orion", "--budget", "145", settings=bound, error="internal")
+        # PostgreSQL converts bigint without SQLite's range exception. Only the
+        # query that needs this revision should fail to render.
+        cli("note", "jupiter", settings=bound)
+        sql(f"UPDATE brief_bound.memories SET revised_at=9007199254740992 WHERE id='{summary}'")
+        failed, recovered = mcp(("brief", {"topic": "orion", "budget": 145}),
+                                ("brief", {"topic": "jupiter"}), settings=bound)
+        assert failed["error"]["data"]["code"] == "internal"
+        assert "jupiter" in recovered["result"]["content"][0]["text"]
+        sql(f"UPDATE brief_bound.memories SET revised_at=noted_at WHERE id='{summary}'")
+        assert cli("brief", "orion", "--budget", "145", settings=bound)["memoryIds"] == []
+        carriers = ["client-\U0001f600", "client-\ue000"]
+        for carrier in carriers:
+            sql(f"INSERT INTO brief_bound.exposures (carrier_id,memory_id,carrier_kind,first_seen) "
+                f"VALUES ('{carrier}','{src}','agent',1)")
+        cli("redact", src, settings=bound)
+        outbox = sql(f"SELECT carriers FROM brief_bound.erasure_outbox WHERE memory_id='{src}'")
+        assert [row["id"] for row in json.loads(outbox)] == carriers
+        print("PASS bounded brief summary validation and Unicode erasure order")
+
+        # PostgreSQL ranks only joined documents. An orphaned posting must
+        # leave "orion" with the same one occurrence in the same note as "lyra".
+        ranking = schema("ranking_gap")
+        cli("init", settings=ranking)
+        orphan = cli("note", "orion", settings=ranking)["memory"]["id"]
+        cli("note", "orion lyra", settings=ranking)
+        cli("note", "vega", settings=ranking)
+        expected = cli("find", "lyra", settings=ranking)["results"]
+        assert len(expected) == 1 and len(cli("find", "orion", settings=ranking)["results"]) == 2
+        sql(f"UPDATE ranking_gap.term_docs SET position=-position WHERE memory_id='{orphan}'")
+        actual = cli("find", "orion", settings=ranking)["results"]
+        assert actual == expected, (actual, expected)
+        print("PASS PostgreSQL document frequency excludes orphaned postings")
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             def create(i):

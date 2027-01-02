@@ -167,7 +167,10 @@ int rb_pg_erase_lock(RbDb *db) {
 
 int rb_pg_begin_exposure(RbDb *db) {
     if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED")) return db->error;
-    return advisory(db, "exposures", 1);
+    int rc = rb_pg_current_schema(db);
+    if (!rc) rc = advisory(db, "exposures", 1);
+    if (rc) rb_pg_exec(db, "ROLLBACK");
+    return rc;
 }
 
 static int lock_store(RbDb *db) {
@@ -175,22 +178,13 @@ static int lock_store(RbDb *db) {
     return scalar(db, "SELECT id FROM store_lock WHERE id=1 FOR UPDATE", NULL, &id);
 }
 
-int rb_pg_current_schema(RbDb *db) {
-    int64_t v = 0;
-    int rc = scalar(db, "SELECT coalesce(max(version),0) FROM schema_version", NULL, &v);
-    if (rc) return rc;
-    if (v > PG_STORE_VERSION) return RB_ERR_SCHEMA_NEW;
-    return v == PG_STORE_VERSION ? RB_OK : RB_ERR_SQLITE;
-}
-
 int rb_pg_begin(RbDb *db) {
-    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED") || lock_store(db)) return db->error;
-    int sc = rb_pg_current_schema(db);
-    if (sc != RB_OK) {
-        rb_pg_exec(db, "ROLLBACK");
-        return sc;
-    }
-    return scalar(db, "SELECT " PG_NOW_MS, NULL, &db->accepted_ms);
+    if (rb_pg_exec(db, "BEGIN ISOLATION LEVEL READ COMMITTED")) return db->error;
+    int rc = rb_pg_current_schema(db);
+    if (!rc) rc = lock_store(db);
+    if (!rc) rc = scalar(db, "SELECT " PG_NOW_MS, NULL, &db->accepted_ms);
+    if (rc) rb_pg_exec(db, "ROLLBACK");
+    return rc;
 }
 
 int rb_pg_check(RbDb *db) {
@@ -250,6 +244,15 @@ static int inspect_schema(RbDb *db, int *version, int locked) {
     if (v < 0) return RB_ERR_INTEGRITY;
     *version = (int)v;
     return RB_OK;
+}
+
+/* Recheck ownership and version inside the transaction that uses the
+   store. A long-running MCP or SDK session can outlive a peer upgrade. */
+int rb_pg_current_schema(RbDb *db) {
+    int version = 0;
+    int rc = inspect_schema(db, &version, 1);
+    if (rc != RB_OK) return rc;
+    return version == PG_STORE_VERSION ? RB_OK : RB_ERR_INTEGRITY;
 }
 
 /* Expand only the validated identifier in our fixed DDL. Values always go

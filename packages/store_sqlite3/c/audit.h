@@ -59,11 +59,9 @@ static int audit_pairs(AudRec *rows, size_t n, AuditPair *best, size_t *count) {
         AudRec *a = &rows[i];
         a->first = SIZE_MAX;
         if (strcmp(a->status, "live") || a->sources) continue;
-        TermCount *stems;
-        size_t ne, ns;
+        size_t ne;
         int all, kept;
-        rb_tokenize_counts(a->text, &terms[i], &ne, &stems, &ns, &all, &kept);
-        free(stems);
+        if (rb_tokenize_counts(a->text, &terms[i], &ne, NULL, NULL, &all, &kept)) goto done;
         for (size_t j = 0; j < ne; j++) {
             if (!terms[i][j].kept) continue;
             if (len == capacity) {

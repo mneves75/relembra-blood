@@ -261,6 +261,7 @@ priv fn has_credential(s: str) -> bool {
         || has_prefixed_token(s, "xoxb-", 10, true, false)
         || has_prefixed_token(s, "xoxp-", 10, true, false)
         || has_prefixed_token(s, "xoxa-", 10, true, false)
+        || has_prefixed_token(s, "xoxo-", 10, true, false)
         || has_prefixed_token(s, "xoxr-", 10, true, false)
         || has_prefixed_token(s, "xoxs-", 10, true, false)
         || has_prefixed_token(s, "AIza", 35, true, true)

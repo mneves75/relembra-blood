@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.6.0 — 2027-01-02
+
+- Reduce search allocations, preserve full-length terms, reuse result lookups
+  and return full-precision BM25 scores. Search uses Unicode 17 decomposition,
+  case context, marks and word categories compatible with the TypeScript host.
+- Align note validation, identifier limits, summary coverage, trust ordering,
+  context budgets, erasure ordering and MCP responses with TypeScript
+  1.0.0-beta.23. Validate summary metadata even when a brief is full.
+- Preserve the error reported by MCP `brief` and `find`. Invalid render
+  metadata produces an internal error. Check SQLite integer conversions for
+  exact IDs, tombstones, index reads and wake candidates, even when the
+  budget cannot fit an empty frame. SQLite skips stem lookups when every
+  document already contains the exact term.
+- Read tied SQLite candidates in session-first order. Keep missing document
+  positions in the first batch. PostgreSQL counts only joined documents.
+  Treat only a stored 1 as pinned in SQLite. Skip the wake tail scan if
+  recent metadata already requires a full read.
+- Keep an MCP connection between calls, revalidate schema and access, release
+  snapshots promptly and check existing exposures in one read.
+- Bound wake candidates using trusted rows, preserving ties, older pins,
+  revised notes, malformed metadata checks and an unbounded fallback.
+- Share the synthetic benchmark corpus and verify result equality before timing.
+  Refresh both locales and recordings, reuse search data in the browser and
+  reduce the WebAssembly payload from 494,333 to 338,561 bytes.
+- Retain SQLite schema 6, PostgreSQL schema 4 and the JSONL format. Opening a
+  store preserves older index entries. See [upgrade notes](docs/PERFORMANCE.md).
+
 ## 0.5.1 — 2027-01-01
 
 - Keep the MCP stdio server's database connection open across tool calls on
