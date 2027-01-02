@@ -1030,7 +1030,8 @@ void rb_free_scopes(char **arr, size_t n) {
 typedef struct {
     int64_t pos, seq;
     size_t id_offset;
-    int used, length;
+    int length;
+    unsigned char used, invalid_doc;
     /* Exact matches win over stems. A negative count denotes a stem-only match. */
     int frequency[RB_MAX_QUERY_TERMS];
 } PosAcc;
@@ -1070,12 +1071,19 @@ typedef struct {
     PosAcc *tab;
     size_t cap, count;
     SBuf ids;
+    int invalid_docs;
 } Positions;
 
 static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *matched, int full);
 
-static PosAcc *posting(Positions *p, RbStmt *s) {
-    int64_t pos = rb_int(s, 0);
+/* SQLite converts the selected integers before filtering a row.
+   PostgreSQL reads bigint as text and converts it with Number(). */
+static int unsafe_integer(int64_t value) {
+    const int64_t safe = 9007199254740991LL;
+    return value < -safe || value > safe;
+}
+
+static PosAcc *posting(Positions *p, RbStmt *s, int64_t pos, int sqlite) {
     size_t i = p->cap ? pos_hash_idx(p->tab, p->cap, pos) : 0;
     if (p->cap && p->tab[i].used) return p->tab + i;
     if (p->count >= p->cap / 2) {
@@ -1092,7 +1100,11 @@ static PosAcc *posting(Positions *p, RbStmt *s) {
     a->used = 1;
     a->pos = pos;
     a->seq = rb_int(s, 2);
-    a->length = rb_int(s, 3);
+    int64_t length = rb_int(s, 3);
+    if (sqlite && (unsafe_integer(a->seq) || unsafe_integer(length) || unsafe_integer(rb_int(s, 5)))) {
+        a->invalid_doc = p->invalid_docs = 1;
+    }
+    a->length = (int)length;
     a->id_offset = p->ids.len;
     rb_sb_puts(&p->ids, rb_text(s, 4));
     rb_sb_putc(&p->ids, 0);
@@ -1100,12 +1112,26 @@ static PosAcc *posting(Positions *p, RbStmt *s) {
     return p->ids.oom ? NULL : a;
 }
 
-/* SQLite converts each selected row before the renderer checks its metadata.
-   PostgreSQL reads bigint as text and converts it with Number(). */
-static int sqlite_range_error(RbDb *db, int64_t seq, const Hit *hit) {
-    const int64_t safe = 9007199254740991LL;
-    return !db->pg && (seq < -safe || seq > safe || hit->noted_at < -safe || hit->noted_at > safe ||
-                       hit->rev < -safe || hit->rev > safe || hit->at < -safe || hit->at > safe);
+#define HIT_COLUMNS "id,scope,seq,pinned,noted_at,revision_number,revised_at,provenance,text,status"
+
+static int sqlite_hit_overflow(RbDb *db, RbStmt *s) {
+    if (db->pg) return 0;
+    for (int col = 2; col <= 6; col++)
+        if (unsafe_integer(rb_int(s, col))) return 1;
+    return 0;
+}
+
+static void read_hit(RbStmt *s, Hit *h) {
+    snprintf(h->id, sizeof(h->id), "%s", rb_text(s, 0));
+    snprintf(h->scope, sizeof(h->scope), "%s", rb_text(s, 1));
+    h->seq = rb_int(s, 2);
+    h->pinned = rb_int(s, 3);
+    h->noted_at = rb_int(s, 4);
+    h->rev = rb_int(s, 5);
+    h->at = rb_int(s, 6);
+    rb_extract_trust(rb_text(s, 7), h->trust, sizeof(h->trust));
+    snprintf(h->text, sizeof(h->text), "%s", rb_text(s, 8));
+    snprintf(h->status, sizeof(h->status), "%s", rb_text(s, 9));
 }
 
 static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t n,
@@ -1116,8 +1142,7 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
     Hit *hits = calloc(wanted, sizeof(*hits));
     if (!hits) return RB_ERR_IO;
     RbStmt *s = NULL;
-    rb_prepare(db, "SELECT id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status, seq "
-                   "FROM memories WHERE position = ? AND status = 'live'", &s);
+    rb_prepare(db, "SELECT " HIT_COLUMNS " FROM memories WHERE position = ? AND status = 'live'", &s);
     size_t kept = 0;
     while (s && n && kept < wanted && !db->error) {
         Ranked top = heap[0];
@@ -1132,19 +1157,14 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
             db->error = RB_ERR_INTEGRITY;
             break;
         }
-        Hit *h = &hits[kept++];
-        h->pos = top.doc->pos; h->seq = top.doc->seq; h->score = top.score;
-        strcpy(h->id, top.id);
-        snprintf(h->scope, sizeof(h->scope), "%s", scope);
-        h->pinned = rb_int(s, 2); h->noted_at = rb_int(s, 3);
-        h->rev = rb_int(s, 4); h->at = rb_int(s, 5);
-        if (sqlite_range_error(db, rb_int(s, 9), h)) {
+        if (sqlite_hit_overflow(db, s)) {
             rb_finalize(s); free(hits);
             return RB_ERR_ARG;
         }
-        rb_extract_trust(rb_text(s, 6), h->trust, sizeof(h->trust));
-        snprintf(h->text, sizeof(h->text), "%s", rb_text(s, 7));
-        snprintf(h->status, sizeof(h->status), "%s", rb_text(s, 8));
+        Hit *h = &hits[kept++];
+        read_hit(s, h);
+        h->pos = top.doc->pos;
+        h->score = top.score;
     }
     rb_finalize(s);
     if (db->error) { free(hits); return db->error; }
@@ -1156,6 +1176,97 @@ static int context_metadata(const char *id, const char *scope, int64_t rev, int6
     if (!id || !*id || strlen(id) > RB_MAX_ID_BYTES || !scope || !*scope || strlen(scope) > RB_MAX_SCOPE_BYTES ||
         rev <= 0 || rev > 9007199254740991LL || at < -RB_MAX_EPOCH_MS || at > RB_MAX_EPOCH_MS) return RB_ERR_INTERNAL;
     return RB_OK;
+}
+
+static double posting_score(const PosAcc *a, size_t nq, double idf[][RB_MAX_QUERY_TERMS], double norm) {
+    double score = 0.0;
+    for (size_t t = 0; t < nq; t++) {
+        int f = a->frequency[t];
+        if (!f) continue;
+        double tf = abs(f);
+        double weight = f > 0 ? 1.0 : RB_BM25_STEM_W;
+        score += weight * ((idf[f < 0][t] * tf * (RB_BM25_K1 + 1.0)) / (tf + norm));
+    }
+    return score;
+}
+
+typedef struct { const PosAcc *doc; double value; } Score;
+
+/* Retain the first occurrence on a tie, as in the reference's upper-bound heap. */
+static void keep_score(Score *heap, size_t *n, size_t cap, Score next) {
+    size_t i = 0;
+    if (*n < cap) {
+        i = (*n)++;
+        while (i && heap[(i - 1) / 2].value > next.value) {
+            heap[i] = heap[(i - 1) / 2];
+            i = (i - 1) / 2;
+        }
+    } else {
+        if (next.value <= heap[0].value) return;
+        while (i < cap / 2) {
+            size_t child = 2 * i + 1;
+            if (child + 1 < cap && heap[child + 1].value < heap[child].value) child++;
+            if (next.value <= heap[child].value) break;
+            heap[i] = heap[child];
+            i = child;
+        }
+    }
+    heap[i] = next;
+}
+
+static int posting_order(const void *lhs, const void *rhs) {
+    size_t a = ((const Score *)lhs)->doc->id_offset, b = ((const Score *)rhs)->doc->id_offset;
+    return (a > b) - (a < b);
+}
+
+/* A join reads more document metadata than the reference's batched search.
+   Only on a damaged index, replay its two score cutoffs to decide whether
+   the SQLite driver would have encountered an unrepresentable integer. */
+static int check_doc_reads(const Positions *p, size_t limit, size_t nq,
+                           double idf[][RB_MAX_QUERY_TERMS], double avg) {
+    if (!limit || p->count <= 32 || limit >= (p->count + 1) / 2) return RB_ERR_ARG;
+    Score *rows = calloc(p->count, sizeof(*rows)), *batch = calloc(p->count, sizeof(*batch));
+    Score *hits = calloc(limit, sizeof(*hits));
+    int rc = RB_ERR_IO;
+    if (!rows || !batch || !hits) goto done;
+    double minimum = RB_BM25_K1 * (1.0 - RB_BM25_B + RB_BM25_B / avg);
+    size_t count = 0, kept = 0;
+    for (size_t i = 0; i < p->cap; i++) {
+        const PosAcc *a = &p->tab[i];
+        if (a->used) rows[count++] = (Score){a, posting_score(a, nq, idf, minimum)};
+    }
+    qsort(rows, count, sizeof(*rows), posting_order);
+    rc = RB_ERR_ARG;
+    size_t first = limit < 16 ? 32 : 2 * limit;
+    for (int round = 0; round < 3; round++) {
+        double cutoff = kept == limit ? hits[0].value * (1.0 - 1e-12) : 0;
+        size_t eligible = 0, n = 0;
+        int unsafe = 0;
+        for (size_t i = 0; i < count; i++) {
+            Score row = rows[i];
+            if (row.value < cutoff) continue;
+            eligible++;
+            unsafe |= row.doc->invalid_doc;
+            if (round < 2) keep_score(batch, &n, round ? 256 : first, row);
+        }
+        if (!unsafe) { rc = RB_OK; break; }
+        if (round == 2 || (round == 1 && eligible <= 512)) break;
+        for (size_t i = 0; i < n; i++) {
+            const PosAcc *a = batch[i].doc;
+            if (a->invalid_doc) goto done;
+            double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
+            double score = posting_score(a, nq, idf, norm);
+            if (score > 0) keep_score(hits, &kept, limit, (Score){a, score});
+        }
+        /* Mark this batch before evaluating the remaining bounds. */
+        for (size_t i = 0; i < n; i++) {
+            Score *seen = bsearch(&batch[i], rows, count, sizeof(*rows), posting_order);
+            if (seen) seen->value = -1;
+        }
+    }
+done:
+    free(rows); free(batch); free(hits);
+    return rc;
 }
 
 static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *query, int64_t limit,
@@ -1181,24 +1292,26 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
     RbStmt *s = NULL;
     Ranked *heap = NULL;
     for (size_t i = 0; i < nscopes; i++) rb_sb_puts(&ph, i ? ",?" : "?");
-    rb_sb_puts(&sql, "SELECT coalesce(sum(memories),0), coalesce(sum(");
-    rb_sb_puts(&sql, keep_stops ? "length_all" : "length_kept");
-    rb_sb_puts(&sql, "),0) FROM term_scopes WHERE scope IN (");
+    rb_sb_puts(&sql, "SELECT sum(memories),sum(length_all),sum(length_kept) FROM term_scopes WHERE scope IN (");
     rb_sb_puts(&sql, ph.data); rb_sb_putc(&sql, ')');
     if (ph.oom || sql.oom) { rc = RB_ERR_IO; goto done; }
     if (rb_prepare(db, sql.data, &s)) goto done;
     for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)i + 1, scopes[i]);
     if (rb_step(s) != SQLITE_ROW) goto done;
     int64_t docs = rb_int(s, 0);
-    if (!docs) goto done;
-    double avg = (double)rb_int(s, 1) / (double)docs;
-    if (avg <= 0.0) avg = 1.0;
+    int64_t all_length = rb_int(s, 1), kept_length = rb_int(s, 2);
+    if (!db->pg && (unsafe_integer(docs) || unsafe_integer(all_length) || unsafe_integer(kept_length))) {
+        rc = RB_ERR_ARG; goto done;
+    }
+    int64_t length = keep_stops ? all_length : kept_length;
+    if (!docs || !length) goto done;
+    double avg = (double)length / (double)docs;
     rb_finalize(s); s = NULL;
     rb_sb_free(&sql);
 
-    rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id "
-                                 : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id ");
-    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
+    rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id,d.length_kept "
+                                 : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id,d.length_all ");
+    rb_sb_puts(&sql, "FROM term_postings p LEFT JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
     rb_sb_puts(&sql, ph.data); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
     if (sql.oom) { rc = RB_ERR_IO; goto done; }
     if (rb_prepare(db, sql.data, &s)) goto done;
@@ -1211,19 +1324,30 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
             rb_bind_text(s, (int)nscopes + 2, form ? terms[t].stem : terms[t].term);
             int64_t df = 0;
             while (rb_step(s) == SQLITE_ROW) {
-                int f = rb_int(s, 1);
+                int64_t f = rb_int(s, 1);
                 if (f <= 0) continue;
+                int64_t pos = rb_int(s, 0);
+                if (!db->pg && (unsafe_integer(pos) || unsafe_integer(f))) {
+                    rc = RB_ERR_ARG; goto done;
+                }
                 df++;
-                PosAcc *a = posting(&p, s);
+                if (rb_is_null(s, 4)) continue;
+                PosAcc *a = posting(&p, s, pos, !db->pg);
                 if (!a) { rc = RB_ERR_IO; goto done; }
-                if (!form) a->frequency[t] = f;
-                else if (!a->frequency[t]) a->frequency[t] = -f;
+                int32_t count = (int32_t)f;
+                if (count > 0 && !a->frequency[t]) a->frequency[t] = form ? -count : count;
             }
             if (db->error) goto done;
             idf[form][t] = log(1.0 + ((double)docs - (double)df + 0.5) / ((double)df + 0.5));
+            /* The reference never reads the stem if every document matched exactly. */
+            if (!form && df == docs) break;
         }
     }
     if (!p.count) goto done;
+    if (p.invalid_docs) {
+        rc = check_doc_reads(&p, limit > 0 ? (size_t)limit : 0, nq, idf, avg);
+        if (rc != RB_OK) goto done;
+    }
     if (brief) {
         rc = validate_brief(db, scopes, nscopes, &p, p.count >= (size_t)limit);
         if (rc != RB_OK) goto done;
@@ -1233,16 +1357,9 @@ static int rank_postings(RbDb *db, char **scopes, size_t nscopes, const char *qu
     size_t n = 0;
     for (size_t i = 0; i < p.cap; i++) {
         const PosAcc *a = p.tab + i;
-        if (!a->used) continue;
+        if (!a->used || a->invalid_doc) continue;
         double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
-        double score = 0.0;
-        for (size_t t = 0; t < nq; t++) {
-            int f = a->frequency[t];
-            if (!f) continue;
-            double tf = abs(f);
-            double weight = f > 0 ? 1.0 : RB_BM25_STEM_W;
-            score += weight * ((idf[f < 0][t] * tf * (RB_BM25_K1 + 1.0)) / (tf + norm));
-        }
+        double score = posting_score(a, nq, idf, norm);
         if (score > 0) heap[n++] = (Ranked){a, p.ids.data + a->id_offset, score};
     }
     rc = load_ranked(db, scopes, nscopes, heap, n, limit, out_hits, out_n);
@@ -2302,20 +2419,22 @@ int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
         memcpy(qid, query + start, end - start);
         qid[end - start] = '\0';
         RbStmt *es = NULL;
-        if (rb_prepare(db, "SELECT position, seq, id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status FROM memories WHERE id = ? AND status = 'live'", &es) == SQLITE_OK) {
+        /* getMemory checks a tombstone only when there is no memory row.
+           Neither exact lookup selects the internal position column. */
+        const char *lookup = db->pg
+            ? "SELECT " HIT_COLUMNS " FROM memories WHERE id=? AND status='live'"
+            : "SELECT " HIT_COLUMNS " FROM memories WHERE id=?1 "
+              "UNION ALL SELECT id,scope,seq,0,0,0,0,NULL,NULL,'redacted' FROM tombstones WHERE id=?1 LIMIT 1";
+        if (rb_prepare(db, lookup, &es) == SQLITE_OK) {
             rb_bind_text(es, 1, qid);
             if (rb_step(es) == SQLITE_ROW) {
-                const char *sc = rb_text(es, 3);
-                for (size_t i = 0; i < ns; i++) if (sc && strcmp(scopes[i], sc) == 0) {
-                    exact.pos = rb_int(es, 0); exact.seq = rb_int(es, 1);
-                    snprintf(exact.id, sizeof(exact.id), "%s", rb_text(es, 2));
-                    snprintf(exact.scope, sizeof(exact.scope), "%s", sc);
-                    exact.pinned = rb_int(es, 4); exact.noted_at = rb_int(es, 5);
-                    exact.rev = rb_int(es, 6); exact.at = rb_int(es, 7);
-                    rb_extract_trust(rb_text(es, 8), exact.trust, sizeof(exact.trust));
-                    snprintf(exact.text, sizeof(exact.text), "%s", rb_text(es, 9));
-                    snprintf(exact.status, sizeof(exact.status), "%s", rb_text(es, 10));
-                    exact.score = 1e9; got_exact = 1; break;
+                if (sqlite_hit_overflow(db, es)) { rb_finalize(es); return RB_ERR_ARG; }
+                if (!strcmp(rb_text(es, 9), "live")) {
+                    const char *scope = rb_text(es, 1);
+                    for (size_t i = 0; i < ns; i++) if (!strcmp(scopes[i], scope)) {
+                        read_hit(es, &exact);
+                        exact.score = 1e9; got_exact = 1; break;
+                    }
                 }
             }
             rb_finalize(es);
@@ -2323,7 +2442,6 @@ int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
     }
 
     if (!got_exact) return rb_rank_posting_indexed(db, scopes, ns, query, limit, out_hits, out_n, out_empty_terms);
-    if (sqlite_range_error(db, exact.seq, &exact)) return RB_ERR_ARG;
     *out_hits = malloc(sizeof(Hit));
     if (!*out_hits) return RB_ERR_IO;
     **out_hits = exact;

@@ -38,7 +38,7 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000"
 #define CTX_OVERFLOW(col) col " NOT BETWEEN -9007199254740991 AND 9007199254740991"
 #define CTX_REV_OVERFLOW CTX_OVERFLOW("m.revision_number") " OR " CTX_OVERFLOW("m.revised_at")
-#define CTX_ROW_OVERFLOW CTX_OVERFLOW("m.seq") " OR " CTX_OVERFLOW("m.noted_at")
+#define CTX_ROW_OVERFLOW CTX_OVERFLOW("m.seq") " OR " CTX_OVERFLOW("m.noted_at") " OR " CTX_OVERFLOW("m.pinned")
 #define CTX_SQLITE_BYTES "length(CAST(m.id AS BLOB))"
 /* An older unsafe row is read on fallback if metadata is invalid or
    trusted pins and recent uncovered notes cannot fill the frame. Count
@@ -47,9 +47,13 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
     "NOT EXISTS (SELECT 1 FROM memories w WHERE w.scope=?1 AND w.status='live' AND " \
     CTX_SQLITE_TIER("w") ">0 AND (w.pinned OR (w.seq >= (SELECT min(seq) FROM recent) " \
     "AND w.sources IS NULL AND w.id NOT IN (SELECT id FROM covered))) LIMIT 1 OFFSET (?2-1))"
-#define CTX_WAKE_OVERFLOW CTX_REV_OVERFLOW " OR ((" CTX_ROW_OVERFLOW ") AND (" \
-    "m.pinned OR m.sources IS NOT NULL OR m.position >= (SELECT min(position) FROM recent) " \
-    "OR m.seq >= (SELECT min(seq) FROM recent) OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
+/* Only the two candidate queries select position. The fallback and source
+   lookups select the memory columns without the SQLite row number. */
+#define CTX_WAKE_SCAN "m.pinned=1 OR m.sources IS NOT NULL OR m.position >= (SELECT min(position) FROM recent) " \
+    "OR m.seq >= (SELECT min(seq) FROM recent)"
+#define CTX_WAKE_OVERFLOW CTX_REV_OVERFLOW \
+    " OR (" CTX_OVERFLOW("m.position") " AND (" CTX_WAKE_SCAN " OR " CTX_INVALID(CTX_SQLITE_BYTES) "))" \
+    " OR ((" CTX_ROW_OVERFLOW ") AND (" CTX_WAKE_SCAN " OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
     "WHERE sm.scope=?1 AND sm.status='live' AND json_extract(j.value,'$.memoryId')=m.id) " \
     "OR EXISTS (SELECT 1 FROM memories m WHERE m.scope=?1 AND m.status='live' AND (" CTX_INVALID(CTX_SQLITE_BYTES) ")) " \
     "OR " CTX_WAKE_INSUFFICIENT "))"
@@ -93,7 +97,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     RbStmt *s = NULL;
     const char *sql = db->pg
         ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID, "false", "false")
-        : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, CTX_SQLITE_BYTES, CTX_SQLITE_ID, CTX_WAKE_OVERFLOW, CTX_ROW_OVERFLOW);
+        : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, CTX_SQLITE_BYTES, CTX_SQLITE_ID,
+                                      CTX_WAKE_OVERFLOW, CTX_ROW_OVERFLOW " OR " CTX_OVERFLOW("m.position"));
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */

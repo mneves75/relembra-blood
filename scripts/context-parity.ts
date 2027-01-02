@@ -59,13 +59,14 @@ try {
   compareMcp(calls).forEach((reply, i) =>
     assert.ok(reply.result.content[0].text.startsWith("<" + calls[i].name + ">\n")));
   env.RELEMBRA_SCOPE = "global";
-  json(ts, ["note", "global fact", "--pin"]);
+  const otherScope = json(ts, ["note", "global fact", "--pin"]).memory.id;
   env.RELEMBRA_SCOPE = "project";
   env.RELEMBRA_GLOBAL_SCOPE = "global";
   compare("wake", "--budget", "560");
   compare("wake", "--budget", "29");
   json(ts, ["note", "oldest pinned row", "--pin"]);
-  for (let i = 0; i < 51; i++) json(native, ["note", "dense row " + i]);
+  const weak = json(native, ["note", "dense"]).memory.id;
+  for (let i = 1; i < 51; i++) json(native, ["note", "dense row " + i]);
   assert.equal(compare("brief", "dense").memoryIds.length, 51);
   env.RELEMBRA_GLOBAL_SCOPE = "";
   // Exercise the bounded scan with an older pinned row and a changed sequence.
@@ -76,7 +77,15 @@ try {
   const wakeDb = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
   const wake = () => compareMcp([{ name: "wake", arguments: { budget: 80 } }])[0].result;
   try {
-    wakeDb.run("UPDATE memories SET noted_at=9007199254740992 WHERE text='dense row 0'");
+    // The second term lets the SQLite reader exclude the damaged row
+    // after the first batch. A single term makes it a top candidate.
+    wakeDb.run("UPDATE term_docs SET seq=9007199254740992 WHERE memory_id=?", [weak]);
+    const [pruned, selected] = compareMcp(["dense row", "dense"].map(query =>
+      ({ name: "find", arguments: { query, limit: 1 } })));
+    assert.ok(pruned.result.content[0].text.startsWith("<find>"));
+    assert.equal(selected.result.content[0].text, "refused: invalid-argument");
+    wakeDb.run("UPDATE term_docs SET seq=(SELECT seq FROM memories WHERE id=?) WHERE memory_id=?", [weak, weak]);
+    wakeDb.run("UPDATE memories SET noted_at=9007199254740992 WHERE id=?", [weak]);
     wakeDb.run("UPDATE memories SET provenance=json_set(provenance,'$.trust','untrusted') WHERE scope=?", [env.RELEMBRA_SCOPE]);
     assert.equal(wake().content[0].text, "refused: invalid-argument");
     wakeDb.run(`UPDATE memories SET pinned=1, provenance=json_set(provenance,'$.trust','agent')
@@ -146,6 +155,30 @@ try {
   ]);
   assert.ok(bounded.result.content[0].text.startsWith("<brief>"));
   for (const reply of refused) assert.equal(reply.result.content[0].text, "refused: invalid-argument");
+  // Exact lookups convert stored integers before checking scope or status.
+  // Only indexed lookups and wake read the SQLite position.
+  env.RELEMBRA_SCOPE = "lookup";
+  const retired = json(ts, ["note", "original"]).memory.id;
+  json(ts, ["supersede", retired, "replacement"]);
+  const live = json(ts, ["note", "capella"]).memory.id;
+  const store = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
+  try {
+    store.run("UPDATE memories SET noted_at=9007199254740992 WHERE id IN (?,?)", [retired, otherScope]);
+    store.run("INSERT INTO tombstones(id,scope,seq) VALUES ('removed','lookup',9007199254740992)");
+    for (const table of ["term_postings", "term_docs", "memories"]) {
+      store.run(`UPDATE ${table} SET position=9007199254740992
+        WHERE position=(SELECT position FROM memories WHERE id=?)`, [live]);
+    }
+  } finally {
+    store.close();
+  }
+  const [exact, ...rangeErrors] = compareMcp([
+    ...[live, retired, otherScope, "removed", "capella"].map(query => ({ name: "find", arguments: { query } })),
+    { name: "wake", arguments: {} },
+    { name: "brief", arguments: { topic: "capella" } },
+  ]);
+  assert.ok(exact.result.content[0].text.includes(live));
+  for (const reply of rangeErrors) assert.equal(reply.result.content[0].text, "refused: invalid-argument");
   console.log("Context parity:", comparisons, "CLI renderings, 5 metadata refusals and", mcpCalls, "MCP calls");
 } finally {
   rmSync(dir, { recursive: true, force: true });
