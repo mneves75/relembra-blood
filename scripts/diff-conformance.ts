@@ -121,10 +121,8 @@ try {
     if (tsOut.status !== 0 || tsPlain.status !== 0 || bloodOut.status !== 0 || bloodPlain.status !== 0) {
       throw new Error(`find failed for ${q}: ts=${tsOut.status} blood=${bloodOut.status} err=${bloodOut.stderr}`);
     }
-    const tsJson = JSON.parse(tsOut.stdout);
-    const bloodJson = JSON.parse(bloodOut.stdout);
-    assert.deepEqual(bloodJson, tsJson, `complete find response for ${q}`);
     assert.equal(bloodOut.stdout, tsOut.stdout, `serialized find response for ${q}`);
+    const bloodJson = JSON.parse(bloodOut.stdout);
     assert.equal(bloodPlain.stdout, tsPlain.stdout, `rendered find response for ${q}`);
     if (q === "tag") {
       assert.equal(bloodJson.data.results.length, 1);

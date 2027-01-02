@@ -7,26 +7,25 @@ macOS arm64 executables read the same 20,000 synthetic notes under SQLite
 schema 6. `memory` matches every row. `harbor` is selective. Numbers include
 process launch and JSON output. Filesystem caches were warm.
 
-| Command | 0.5.0 median / p95 (ms) | 0.6.0 median / p95 (ms) | Peak resident MB, old → new |
+| Command | 0.5.1 median / p95 (ms) | 0.6.0 median / p95 (ms) | Peak resident MB, old → new |
 | --- | ---: | ---: | ---: |
-| `find harbor` | 3.873 / 5.105 | 3.768 / 4.521 | 4.178 → 3.637 |
-| `find memory` | 29.738 / 40.992 | 15.168 / 18.740 | 94.503 → 26.034 |
-| `find "memory entry harbor"` | 37.697 / 43.427 | 20.136 / 26.145 | 94.568 → 26.116 |
-| `wake` | 30.204 / 34.521 | 11.623 / 14.173 | 14.828 → 9.060 |
+| `find harbor` | 3.531 / 4.440 | 3.527 / 4.060 | 3.850 → 3.670 |
+| `find memory` | 25.930 / 29.118 | 12.361 / 14.425 | 95.076 → 26.558 |
+| `find "memory entry harbor"` | 43.546 / 47.673 | 24.467 / 29.745 | 95.158 → 26.198 |
+| `wake` | 19.072 / 20.283 | 14.312 / 15.303 | 9.044 → 9.126 |
 
 [The comparison script](../scripts/compare-versions.mjs) alternates the two
 binaries, discards two warm-ups per command and records 30 samples per binary.
 It reports the median of five additional peak RSS readings from macOS
 `/usr/bin/time -l`. It checks the new responses against the TypeScript binary
-before timing. For 0.5.0 it checks wake and the ordered IDs because the old
-serializer rounded scores. The small difference for the selective query is
-within ordinary host variation.
+before timing. For 0.5.1 it checks wake and the ordered IDs because the old
+serializer rounded scores. Short commands are sensitive to host load.
 
 ```sh
 export TS_ROOT=/absolute/path/to/relembra
 export TS_BIN="$TS_ROOT/bin/relembra"
 scripts/init.sh
-BASELINE_BIN=/absolute/path/to/v0.5.0/relembra-darwin-arm64 node scripts/compare-versions.mjs
+BASELINE_BIN=/absolute/path/to/v0.5.1/relembra-darwin-arm64 node scripts/compare-versions.mjs
 node scripts/b0-bench.mjs
 node scripts/b2-bench-20k.mjs
 ```
@@ -37,16 +36,17 @@ and derive both term lengths and postings from all five words. See
 [site recording](../site/README.md) and [raw samples](../site/data/bench.json)
 for the interleaved comparison with TypeScript and the benchmark-only Rust
 implementation. That run used 60 cold starts and 300 timed warm calls per
-command and size. At 20,000 notes, median warm MCP find was 0.153 ms in
-Blood and 0.145 ms in TypeScript. Median warm note was 0.261 and 0.277 ms,
+command and size. At 20,000 notes, median warm MCP find was 0.172 ms in
+Blood and 0.168 ms in TypeScript. Median warm note was 0.324 and 0.353 ms,
 respectively. Host load and executable digests accompany the raw samples.
 
 ## What changed
 
 - The ranker counts each position once per term, prefers exact matches over
   stems and stores IDs in one buffer. Heap ordering retains the existing tie
-  rules. The top results share a prepared row lookup. The score is serialized
-  with enough digits to round-trip as a double.
+  rules, including UTF-16 order for equal scores and sequence numbers. The top
+  results share a prepared row lookup. Serialized scores use the shortest
+  decimal precision that round-trips and follow JavaScript exponent rules.
 - Wake uses the byte budget to bound the number of possible entries. It can
   discard older unpinned candidates only when enough trusted pins or uncovered
   notes already fill the bound. It keeps ties and falls back to a full scan
@@ -54,10 +54,10 @@ respectively. Host load and executable digests accompany the raw samples.
 - MCP reuses connections and parsed tool schemas. It checks the store and ends
   read transactions between calls. The exposure check batches IDs and looks for
   redactions before returning already-seen content.
-- The macOS executable grew from 679,605 to 762,565 bytes, including Unicode 17
-  data. The website caches tokenized notes and graph layer widths. With the
-  same sources and full LTO, WebAssembly was 493,733 bytes at `--opt 2`,
-  413,090 at `--opt s` and 338,516 at `--opt z`. The site ships the last build.
+- The macOS executable grew from 679,973 to 762,725 bytes, including Unicode 17
+  data. The website caches tokenized notes and graph layer widths. The site
+  uses full LTO and `--opt z`. The shipped WebAssembly payload decreased from
+  494,333 to 338,561 bytes.
 
 ## Reference and upgrade limits
 
@@ -68,12 +68,31 @@ errors, MCP content and transactional effects. Version numbers are independent.
 The launcher-bound non-Git handoff and native PostgreSQL CLI are extensions.
 The Rust timing program and the browser demonstrations each cover a subset.
 
+Repository discovery depends on the installed Git version. With a named pipe
+in place of `.git`, both CLIs refused scope discovery. Git 2.47.3 and 2.53.0
+produced `no-scope` alone. Git 2.98.0 also produced the `git-failed` rule that
+the upstream Linux test expects. Use identical Git versions when comparing
+the two CLIs.
+
 The release preserves existing SQLite 6 and PostgreSQL 4 stores. Opening a
 database never reindexes old notes automatically. Newly indexed text uses
 Unicode normalization, including non-Latin words, combining marks and long
 tokens. A missing posting from a previous writer remains missing until the
 note is indexed again. For such stores, back up first and verify export/import
 on a separate destination. A scope export is not a full database backup.
+
+Version 0.5.0 allowed imports with IDs of 129 to 256 UTF-8 bytes. The
+TypeScript reference and this release limit IDs to 128 bytes. An overlong
+ID can block `wake` in its scope and prevent `retract` by ID. On a SQLite
+backup, check the count without reading any note text.
+
+```sql
+SELECT count(*) FROM memories WHERE length(CAST(id AS BLOB)) > 128;
+```
+
+If the count is nonzero, retain the previous executable and the original
+backup. Review references, revisions and events together in an isolated
+copy before upgrading. Changing a memory ID alone can break its history.
 Keep the source and compare counts, search and erasure state before switching.
 
 ## Research scope

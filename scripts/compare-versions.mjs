@@ -1,4 +1,4 @@
-// macOS: BASELINE_BIN=/path/to/v0.5.0 TS_BIN=/path/to/beta.23 node scripts/compare-versions.mjs
+// macOS: BASELINE_BIN=/path/to/v0.5.1 TS_BIN=/path/to/beta.23 node scripts/compare-versions.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -37,7 +37,7 @@ try {
     const expected = JSON.parse(run(ts, args).stdout);
     assert.deepEqual(JSON.parse(run(bins.candidate, args).stdout), expected);
     const old = JSON.parse(run(bins.baseline, args).stdout);
-    // 0.5.0 rounded scores to 15 significant digits. Only the new binary must match every bit.
+    // 0.5.x rounded scores to 15 significant digits. Require the new binary to match every bit.
     const ids = (d) => d.data.results.map((hit) => hit.memory.id);
     if (cmd[0] === "find") assert.deepEqual(ids(old), ids(expected));
     else assert.deepEqual(old, expected);

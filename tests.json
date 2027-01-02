@@ -1,10 +1,10 @@
 {
   "candidate": "0.6.0",
-  "baseline": "7a695636258001750241c6a937f7ba5ca706b79e",
+  "baseline": "88c02b6343eb026ec4ce88b391a13e635b8a3d39",
   "reference": "relembra@1.0.0-beta.23",
   "sha256": {
-    "relembra-darwin-arm64": "09329854d47d026e8fe89e28c5347f6c758f1fb72c844f7ff6d2948b3ecb7820",
-    "relembra-linux-x64": "f45d9be2c78dea4a7f2925dff41d7c2904d02077e8861bd9317052514f7286f3",
+    "relembra-darwin-arm64": "c242e7b08a383e92339efd40210e64a2ef6cc0b5bf69e5c1f0a943eade28e247",
+    "relembra-linux-x64": "8c95b87f6758c9894535123161b8272fb0504b2ebc5987c91c8314f189255413",
     "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22",
     "reference-tarball": "46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952"
   },
@@ -35,14 +35,14 @@
       "command": "bun scripts/mcp-contract.ts && bun scripts/diff-conformance.ts",
       "expected": "Compare definitions, guard, postings, JSON, XML and exports",
       "status": "passed",
-      "evidence": "10 tools, 15 guard checks, 16 queries and 9 export lines matched. 0.5.0 failed Unicode postings. Deliberately unescaped XML failed the new text assertion."
+      "evidence": "10 tools, 27 guard comparisons, 16 queries with byte-for-byte find output and 9 export lines matched. The original candidate failed a guard boundary. Incorrect XML escaping failed the renderer check."
     },
     {
       "id": "context",
       "command": "bun scripts/context-parity.ts && bun scripts/audit-parity.ts",
       "expected": "Compare context and audit output",
       "status": "passed",
-      "evidence": "12 CLI renderings, 3 MCP calls and audit comparison passed."
+      "evidence": "14 CLI renderings, 2 refusals after overflow, 3 MCP calls and audit comparison passed."
     },
     {
       "id": "durable",
@@ -81,7 +81,7 @@
     },
     {
       "id": "package",
-      "command": "cd \"$TS_ROOT\" && node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
+      "command": "export RELEMBRA_BLOOD_TEST_BINARY=\"$RELEMBRA_BINARY\" && cd \"$TS_ROOT\" && node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
       "expected": "Install the published package with the native Store",
       "status": "passed",
       "evidence": "Node 26.15.0 and Bun 1.5.1 passed read-only, backup, reopen and Unicode."
@@ -91,14 +91,14 @@
       "command": "scripts/build-linux.sh",
       "expected": "Exercise amd64 SQLite and PostgreSQL",
       "status": "passed",
-      "evidence": "Both backends passed init, note, find, wake, blank refusal, check and repeated MCP in an offline Linux PostgreSQL 17.11 container."
+      "evidence": "283/283 CLI cases on Linux amd64 with Git 2.98. SQLite and PostgreSQL passed init, note, Unicode find, wake, blank refusal, check and repeated MCP in an offline container. Context matched the TypeScript reference."
     },
     {
       "id": "comparison",
       "command": "node scripts/compare-versions.mjs",
-      "expected": "Compare the same 20,000 notes to 0.5.0",
+      "expected": "Compare the same 20,000 notes to 0.5.1",
       "status": "passed",
-      "evidence": "Dense find median 29.738 to 15.168 ms. Wake median 30.204 to 11.623 ms. See docs/PERFORMANCE.md."
+      "evidence": "Dense find median 25.930 to 12.361 ms. Wake median 19.072 to 14.312 ms. See docs/PERFORMANCE.md."
     },
     {
       "id": "bench-program",
@@ -119,7 +119,7 @@
       "command": "cccc --no-cache --min 0 packages/store_sqlite3/c scripts site/tools",
       "expected": "Measure supported targets for pruning",
       "status": "passed",
-      "evidence": "cccc 1.8.0 analyzed 42 files. Replaced an isolated reference renderer check with cross-runtime XML assertions."
+      "evidence": "cccc 1.8.0 analyzed 42 files. Kept end-to-end coverage for ranking (89), find (41), guard (10), wake (39) and brief (21). Replaced isolated renderer and low-complexity score assertions with cross-runtime checks."
     }
   ]
 }

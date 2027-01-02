@@ -50,11 +50,12 @@
 - Verified that 0.5.0 lost Unicode postings on a shared synthetic store.
   Rechecked the same fixture after replacing the tokenizer, preserving
   term lengths and using round-trip scores.
-- Measured both releases against the same 20,000 notes. Dense find used
-  26.034 MB at peak, down from 94.503 MB. Median wake fell from 30.204 to
-  11.623 ms. The macOS executable grew by 82,960 bytes.
+- Measured 0.5.1 and 0.6.0 against the same 20,000 notes. Dense find used
+  26.558 MB at peak, down from 95.076 MB. Median wake fell from 19.072 to
+  14.312 ms. The macOS executable grew by 82,752 bytes.
 - Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
-  passed 282 cases. Blood also passed all 137 shared Store cases. Only the
+  passed 282 cases on macOS. Linux passed all 283 CLI cases with Git 2.98.
+  Blood also passed all 137 shared Store cases. Only the
   expected native release identifier is supplied by the version adapter.
 - Confirmed that the XML check fails even if both executables return
   the same incorrectly unescaped markup. The genuine outputs passed.

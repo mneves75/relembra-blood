@@ -182,9 +182,9 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 ## Performance and data compatibility
 
 On the same 20,000-note SQLite store, a search matching every note took
-15.17 ms at the median in 0.6.0, down from 29.74 ms in 0.5.0. Peak resident
-memory fell from 94.50 to 26.03 MB. Median `wake` time fell from 30.20 to
-11.62 ms. A selective query was nearly unchanged. See the
+12.36 ms at the median in 0.6.0, down from 25.93 ms in 0.5.1. Peak resident
+memory fell from 95.08 to 26.56 MB. Median `wake` time fell from 19.07 to
+14.31 ms. See the
 [measurements and reproduction steps](docs/PERFORMANCE.md).
 
 The native indexer and guard now share Unicode 17 tables. New and revised
@@ -192,6 +192,11 @@ notes use the updated tokenizer. Opening an existing store preserves its
 postings and uses the same SQLite 6 and PostgreSQL 4 schemas. For an older
 index that missed Unicode terms, verify a JSONL export in a separate fresh
 store before switching. Keep the original store and its backup.
+
+Check older imports for identifiers longer than 128 UTF-8 bytes. Version
+0.5.0 could accept up to 256 bytes. Like the TypeScript reference, 0.6.0
+can refuse `wake` or `retract` on those records. See the
+[upgrade guidance](docs/PERFORMANCE.md#reference-and-upgrade-limits).
 
 ## CLI, MCP and library compatibility
 
