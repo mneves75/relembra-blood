@@ -390,16 +390,31 @@ impl Store {
         }
         let tx = self.db.unchecked_transaction()?;
         // Order by small keys first, so that only the rows that are shown get read in full.
+        // Validate every live row's metadata here, matching TS render.ts validate phase.
         let mut order: Vec<(u8, Reverse<i64>, i64, u32)> = {
             let mut select = self.db.prepare_cached(
                 "SELECT CASE WHEN instr(provenance, '\"trust\":\"untrusted\"') THEN 2 \
-                             WHEN pinned THEN 0 ELSE 1 END, seq, position, octet_length(id) \
+                             WHEN pinned THEN 0 ELSE 1 END, seq, position, octet_length(id), \
+                        CASE WHEN typeof(id) != 'text' OR id = '' OR octet_length(id) > 128 \
+                               OR typeof(scope) != 'text' OR scope = '' OR octet_length(scope) > 256 \
+                               OR typeof(revision_number) != 'integer' OR revision_number < 1 OR revision_number > 9007199254740991 \
+                               OR typeof(revised_at) != 'integer' OR revised_at < -8640000000000000 OR revised_at > 8640000000000000 \
+                             THEN 1 ELSE 0 END \
                  FROM memories WHERE scope = ?1 AND status = 'live'",
             )?;
             let rows = select.query_map([&self.scope], |row| {
-                Ok((row.get(0)?, Reverse(row.get(1)?), row.get(2)?, row.get(3)?))
+                let bad_meta: i64 = row.get(4)?;
+                Ok((bad_meta, (row.get(0)?, Reverse(row.get(1)?), row.get(2)?, row.get(3)?)))
             })?;
-            rows.collect::<rusqlite::Result<_>>()?
+            let mut out = Vec::new();
+            for row in rows {
+                let (bad_meta, key) = row?;
+                if bad_meta != 0 {
+                    return Err(Error::Integrity);
+                }
+                out.push(key);
+            }
+            out
         };
         order.sort_unstable();
 

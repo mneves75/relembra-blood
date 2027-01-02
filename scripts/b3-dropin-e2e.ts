@@ -807,6 +807,39 @@ sys.exit(rc)
     must(tw.status === 0 && bw.status === 0, `wake bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
     must(bw.stdout === tw.stdout, `wake parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
   }
+  // Wake summary + covered source + untrusted summary ordering parity against TS beta.23
+  const wsScope = "b3/wake-sum";
+  const wsTs = join(work, "wakesum-ts");
+  const wsBl = join(work, "wakesum-bl");
+  const wsTsEnv = cleanEnv({ RELEMBRA_HOME: wsTs, RELEMBRA_SCOPE: wsScope });
+  const wsBlEnv = cleanEnv({ RELEMBRA_HOME: wsBl, RELEMBRA_SCOPE: wsScope });
+  must(run(tsBin, ["init"], { env: wsTsEnv }).status === 0, "wakesum init failed");
+  const sumSrcId = JSON.parse(run(tsBin, ["note", "Covered source fact", "--json"], { env: wsTsEnv }).stdout).data.memory.id as string;
+  const recentId = JSON.parse(run(tsBin, ["note", "Uncovered recent fact", "--json"], { env: wsTsEnv }).stdout).data.memory.id as string;
+  must(run(tsBin, ["summarize", "Agent summary covering source", "--of", `${sumSrcId}@1`, "--json"], { env: wsTsEnv }).status === 0, "wakesum summarize failed");
+  must(run(tsBin, ["summarize", "Untrusted summary cannot displace", "--of", `${recentId}@1`, "--trust", "untrusted", "--json"], { env: wsTsEnv }).status === 0, "wakesum untrusted summarize failed");
+  must(run("cp", ["-R", wsTs, wsBl]).status === 0, "copy wakesum store failed");
+  for (const bud of [80, 180, 320, 9500]) {
+    const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wsTsEnv });
+    const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wsBlEnv });
+    must(tw.status === 0 && bw.status === 0, `wakesum bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
+    must(bw.stdout === tw.stdout, `wakesum parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
+  }
+  // Corrupt trailing-row metadata must fail wake even after the index phase overflows into validate.
+  for (const [label, colSql] of [
+    ["bad-at", `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('id-bad-at', '${wScope}', 1, 0, 1700000000000, 1, 'Out of range date', 9999999999999999, '{"agent":"t","harness":"cli","model":"m","host":"h","trust":"agent","opId":"op-bad-at"}', 'live');`],
+    ["bad-id-len", `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('${"x".repeat(129)}', '${wScope}', 1, 0, 1700000000000, 1, 'Overlong id', 1700000000000, '{"agent":"t","harness":"cli","model":"m","host":"h","trust":"agent","opId":"op-bad-id"}', 'live');`],
+  ] as const) {
+    const bt = join(work, `wake-${label}-ts`);
+    const bb = join(work, `wake-${label}-bl`);
+    must(run("cp", ["-R", wTs, bt]).status === 0, `copy ${label} ts failed`);
+    must(run("sqlite3", [join(bt, "relembra.db"), colSql]).status === 0, `seed ${label} failed`);
+    must(run("cp", ["-R", bt, bb]).status === 0, `copy ${label} bl failed`);
+    const tw = run(tsBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bt, RELEMBRA_SCOPE: wScope }) });
+    const bw = run(bloodBin, ["wake", "--budget", "84", "--json"], { env: cleanEnv({ RELEMBRA_HOME: bb, RELEMBRA_SCOPE: wScope }) });
+    must(tw.status !== 0 && bw.status !== 0, `${label} was not refused: ts=${tw.status} bl=${bw.status}`);
+  }
+
   console.log("PASS 12/12: persistent MCP reuse + WAL scrub + wake tie-break/UTF-8/XML parity");
 
   console.log(JSON.stringify({ ok: true, passed: 12, total: 12, liveMemories: tsCount }));
