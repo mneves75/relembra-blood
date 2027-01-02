@@ -2,7 +2,7 @@
 
 | Command | Runtime | Min (ms) | Median (ms) | p95 (ms) | Max (ms) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `wake` | `relembra-blood` (release) | 4.43 | 4.99 | 15.1 | 16.15 |
-| `wake` | `relembra` (Bun AOT) | 15.45 | 16.19 | 17.77 | 43.37 |
-| `find harbor` | `relembra-blood` (release) | 5.59 | 6.09 | 7.68 | 28.73 |
-| `find harbor` | `relembra` (Bun AOT) | 13.55 | 14.13 | 14.96 | 35.95 |
+| `wake` | `relembra-blood` (release) | 4.44 | 4.83 | 5.84 | 6.24 |
+| `wake` | `relembra` (Bun AOT) | 15.33 | 16.77 | 18.19 | 18.4 |
+| `find harbor` | `relembra-blood` (release) | 3.42 | 4.88 | 5.51 | 5.85 |
+| `find harbor` | `relembra` (Bun AOT) | 13.27 | 14.15 | 17.75 | 17.91 |

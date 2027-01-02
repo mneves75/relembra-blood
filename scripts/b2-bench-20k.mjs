@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { seed } from "./benchmark-store.mjs";
 
 const root = resolve(import.meta.dirname, "..");
-const bloodBin = join(root, "bin", "relembra");
-const tsBin = resolve(root, "..", "relembra", "bin", "relembra");
+const bloodBin = process.env.RELEMBRA_BINARY ?? join(root, "bin", "relembra");
+const tsBin = process.env.TS_BIN ?? resolve(process.env.TS_ROOT ?? resolve(root, "../relembra"), "bin/relembra");
 const scope = "b2/bench20k";
 const dir = mkdtempSync(join(tmpdir(), "rb-bench20k-"));
 
@@ -33,47 +33,18 @@ function measureCold(cmd, args, env, runs = 25) {
 }
 
 try {
-  const env = { ...process.env, RELEMBRA_HOME: dir, RELEMBRA_SCOPE: scope };
+  const env = { PATH: process.env.PATH, HOME: dir, RELEMBRA_HOME: dir, RELEMBRA_SCOPE: scope };
   if (spawnSync(tsBin, ["init"], { env }).status !== 0) throw new Error("init failed");
 
-  const dbPath = join(dir, "relembra.db");
-  const db = new DatabaseSync(dbPath);
-  const now = Date.now();
-  db.exec("BEGIN IMMEDIATE");
-  const insEvt = db.prepare("INSERT INTO events (kind, memory_id, scope, body) VALUES ('note', ?, ?, ?)");
-  const insMem = db.prepare(
-    "INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status, superseded_by, sources, origin) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 'live', NULL, NULL, NULL) RETURNING position",
-  );
-  const insDoc = db.prepare(
-    "INSERT INTO term_docs (position, memory_id, scope, seq, length_all, length_kept) VALUES (?, ?, ?, ?, 4, 4)",
-  );
-  const insPost = db.prepare(
-    "INSERT INTO term_postings (scope, form, term, position, count_all, count_kept) VALUES (?, ?, ?, ?, 1, 1)",
-  );
-  const TOTAL = 20_000;
-  for (let i = 0; i < TOTAL; i++) {
-    const id = `bench20k-${String(i).padStart(5, "0")}`;
-    const word = i % 200 === 0 ? "harbor" : `topic${i % 100}`;
-    const text = `memory entry ${word} shard${i} value`;
-    const prov = JSON.stringify({ agent: "bench", harness: "b2", model: "local", host: "local", trust: "agent", opId: `op-${i}` });
-    const evt = JSON.stringify({ format: 1, kind: "note", seq: i + 1, memoryId: id, scope, principalId: "uid-0", pinned: i < 5, revision: { number: 1, text, at: now, provenance: JSON.parse(prov) } });
-    insEvt.run(id, scope, evt);
-    const pos = insMem.get(id, scope, i + 1, i < 5 ? 1 : 0, now, text, now, prov).position;
-    insDoc.run(pos, id, scope, i + 1);
-    for (const term of ["memory", "entry", word, `shard${i}`]) {
-      insPost.run(scope, 0, term, pos);
-      insPost.run(scope, 1, term, pos);
-    }
-  }
-  db.prepare("INSERT INTO term_scopes (scope, memories, length_all, length_kept) VALUES (?, ?, ?, ?)").run(scope, TOTAL, TOTAL * 4, TOTAL * 4);
-  db.exec("COMMIT");
-  db.close();
+  const TOTAL = 20000;
+  seed(dir, TOTAL, scope);
 
   const warmRes = spawnSync(bloodBin, ["--bench-find", "harbor", "100"], { env, encoding: "utf8" });
   if (warmRes.status !== 0) throw new Error(`warm bench failed: ${warmRes.stdout} ${warmRes.stderr}`);
   const warm = JSON.parse(warmRes.stdout);
+  if (!warm.ok || warm.hits !== 10 || warm.runs !== 100) throw Error("invalid warm search result");
 
-  const coldBloodFind = measureCold(bloodBin, ["find", "harbor"], env, 25);
+  const coldBloodFind = measureCold(bloodBin, ["find", "harbor", "--json"], env, 25);
   const coldTsFind = measureCold(tsBin, ["find", "harbor", "--json"], env, 25);
 
   console.log(JSON.stringify({ corpus: TOTAL, warmBloodFindMs: warm, coldBloodFindMs: coldBloodFind, coldTsFindMs: coldTsFind }, null, 2));

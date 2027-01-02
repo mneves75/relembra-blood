@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, release, tmpdir, totalmem } from "node:os";
 import { join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { seed } from "../../scripts/benchmark-store.mjs";
 
 const NAMES = { blood: "Blood", ts: "TypeScript", rust: "Rust" };
 /** Builds with the measured commands only. The page does not compare their size. */
@@ -60,37 +60,6 @@ function run(impl, home, argv) {
   const ms = performance.now() - t0;
   if (r.status !== 0) throw new Error(`${impl.id} ${argv.join(" ")}: exit ${r.status} ${r.stdout} ${r.stderr}`);
   return { ms, stdout: r.stdout };
-}
-
-/** Same rows as scripts/b2-bench-20k.mjs: one in 200 memories (at least 50) holds the search word. */
-function seed(home, total) {
-  const db = new DatabaseSync(join(home, "relembra.db"));
-  const now = Date.now();
-  const every = Math.max(1, Math.floor(total / Math.max(50, total / 200)));
-  db.exec("BEGIN IMMEDIATE");
-  const evt = db.prepare("INSERT INTO events (kind, memory_id, scope, body) VALUES ('note', ?, ?, ?)");
-  const mem = db.prepare(
-    "INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status, superseded_by, sources, origin) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 'live', NULL, NULL, NULL) RETURNING position",
-  );
-  const doc = db.prepare("INSERT INTO term_docs (position, memory_id, scope, seq, length_all, length_kept) VALUES (?, ?, ?, ?, 4, 4)");
-  const post = db.prepare("INSERT INTO term_postings (scope, form, term, position, count_all, count_kept) VALUES (?, ?, ?, ?, 1, 1)");
-  for (let i = 0; i < total; i++) {
-    const id = `synthetic-${String(i).padStart(6, "0")}`;
-    const word = i % every === 0 ? "harbor" : `topic${i % 100}`;
-    const text = `memory entry ${word} shard${i} value`;
-    const provenance = { agent: "bench", harness: "site", model: "none", host: "synthetic", trust: "agent", opId: `op-${i}` };
-    evt.run(id, SCOPE, JSON.stringify({ format: 1, kind: "note", seq: i + 1, memoryId: id, scope: SCOPE, principalId: "uid-0", pinned: i < 5, revision: { number: 1, text, at: now, provenance } }));
-    const pos = mem.get(id, SCOPE, i + 1, i < 5 ? 1 : 0, now, text, now, JSON.stringify(provenance)).position;
-    doc.run(pos, id, SCOPE, i + 1);
-    for (const term of ["memory", "entry", word, `shard${i}`]) {
-      post.run(SCOPE, 0, term, pos);
-      post.run(SCOPE, 1, term, pos);
-    }
-  }
-  db.prepare("INSERT INTO term_scopes (scope, memories, length_all, length_kept) VALUES (?, ?, ?, ?)").run(SCOPE, total, total * 4, total * 4);
-  db.exec("COMMIT");
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  db.close();
 }
 
 /** One MCP stdio session, newline-delimited JSON-RPC. */
@@ -176,7 +145,7 @@ try {
   for (const memories of SIZES) {
     const base = join(root, `store-${memories}`);
     run(impls[0], base, ["init"]);
-    seed(base, memories);
+    seed(base, memories, SCOPE);
     const homes = {};
     for (const impl of impls) {
       homes[impl.id] = join(root, `${impl.id}-${memories}`);
@@ -184,7 +153,7 @@ try {
       const check = JSON.parse(run(impl, homes[impl.id], ["check", "--json"]).stdout);
       if (check.ok === false) throw new Error(`${impl.id}: seeded store fails check`);
     }
-    agree("find", homes, ["find", "harbor", "--json"], (d) => d.results.map((r) => [r.memory.id, r.memory.revision.text, r.score.toFixed(9)]));
+    agree("find", homes, ["find", "harbor", "--json"], (d) => d.results.map((r) => [r.memory.id, r.memory.revision.text, r.score]));
     agree("wake", homes, ["wake", "--json"], (d) => [d.memoryIds, d.text]);
 
     cold({ id: `wake-${memories}`, memories }, () => ["wake", "--json"], homes);
@@ -207,7 +176,7 @@ try {
     {
       const before = load();
       const samples = empty();
-      for (let r = 0; r < Math.min(RUNS, 40); r++)
+      for (let r = 0; r < RUNS; r++)
         for (const impl of order(r)) {
           const s = session(impl, homes[impl.id]);
           const { ms, protocol } = await s.open();
@@ -226,6 +195,11 @@ try {
         const list = (await open[impl.id].call("tools/list", {})).tools.map((t) => t.name);
         tools[impl.id] = (end) => list.find((n) => n === end || n.endsWith(`_${end}`) || n.endsWith(`.${end}`));
       }
+      const reply = await Promise.all(impls.map(async ({ id }) => {
+        const result = await open[id].call("tools/call", { name: tools[id]("find"), arguments: { query: "harbor" } });
+        return result.content[0].text;
+      }));
+      if (new Set(reply).size !== 1 || !reply[0].includes("<memory ")) throw Error("MCP find disagreement");
       for (const [tool, input] of [["find", () => ({ query: "harbor" })], ["note", (r) => ({ text: `synthetic mcp note ${memories} run ${r}` })]]) {
         const before = load();
         const samples = empty();

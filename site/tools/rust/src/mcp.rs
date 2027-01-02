@@ -231,6 +231,7 @@ impl Server {
                 ids.push(hit.memory.id);
             } else {
                 out.truncate(start);
+                break;
             }
         }
         out.push_str(CLOSE);

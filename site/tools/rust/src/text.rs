@@ -3,8 +3,8 @@
 
 use std::fmt::Write;
 
-/// The longest term that is indexed, in bytes.
-const MAX_TERM_BYTES: usize = 127;
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 #[rustfmt::skip]
 const STOP_WORDS: &[&str] = &[
@@ -35,33 +35,9 @@ pub struct Terms {
     pub length_kept: u32,
 }
 
-enum Folded {
-    /// A combining accent: dropped without ending the word.
-    Skip,
-    Char(char),
-    Break,
-}
-
-fn fold(c: char) -> Folded {
-    Folded::Char(match c {
-        '\u{300}'..='\u{36f}' => return Folded::Skip,
-        'A'..='Z' => c.to_ascii_lowercase(),
-        'a'..='z' | '0'..='9' => c,
-        'À'..='Å' | 'à'..='å' => 'a',
-        'È'..='Ë' | 'è'..='ë' => 'e',
-        'Ì'..='Ï' | 'ì'..='ï' => 'i',
-        'Ò'..='Ö' | 'ò'..='ö' | 'Ø' | 'ø' => 'o',
-        'Ù'..='Ü' | 'ù'..='ü' => 'u',
-        'Ç' | 'ç' => 'c',
-        'Ñ' | 'ñ' => 'n',
-        'Ý' | 'ý' | 'ÿ' => 'y',
-        _ => return Folded::Break,
-    })
-}
-
 /// Reduces a folded term to the form its plural shares.
 pub fn stem(term: &str) -> String {
-    if term.len() < 4 {
+    if !term.ends_with('s') || term.chars().nth(3).is_none() {
         return term.to_owned();
     }
     for (ending, singular) in [
@@ -97,26 +73,36 @@ fn count(list: &mut Vec<TermCount>, term: &str, kept: u32) {
 
 pub fn terms(text: &str) -> Terms {
     let mut out = Terms::default();
-    let mut word = String::new();
-    let mut end = |word: &mut String| {
-        if word.len() > 1 || word.starts_with(|c: char| c.is_ascii_digit()) {
-            let kept = u32::from(!STOP_WORDS.contains(&word.as_str()));
-            out.length_all += 1;
-            out.length_kept += kept;
-            count(&mut out.exact, word, kept);
-            count(&mut out.stems, &stem(word), kept);
-        }
-        word.clear();
+    let folded = if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        text.nfkd()
+            .filter(|c| c.general_category() != GeneralCategory::NonspacingMark)
+            .collect::<String>()
+            .to_lowercase()
     };
-    for c in text.chars() {
-        match fold(c) {
-            Folded::Skip => {}
-            Folded::Char(c) if word.len() < MAX_TERM_BYTES => word.push(c),
-            Folded::Char(_) => {}
-            Folded::Break => end(&mut word),
+    let separator = |c: char| {
+        if c.is_ascii() {
+            !c.is_ascii_alphanumeric()
+        } else {
+            !matches!(
+                c.general_category_group(),
+                GeneralCategoryGroup::Letter | GeneralCategoryGroup::Number
+            )
         }
+    };
+    for word in folded.split(separator) {
+        let mut chars = word.chars();
+        let Some(first) = chars.next() else { continue };
+        if chars.next().is_none() && first.general_category() != GeneralCategory::DecimalNumber {
+            continue;
+        }
+        let kept = u32::from(!STOP_WORDS.contains(&word));
+        out.length_all += 1;
+        out.length_kept += kept;
+        count(&mut out.exact, word, kept);
+        count(&mut out.stems, &stem(word), kept);
     }
-    end(&mut word);
     out
 }
 
@@ -142,7 +128,6 @@ pub fn violation(text: &str, max_bytes: usize) -> Option<&'static str> {
             _ if is_bidi(c) => return Some("bidi-character"),
             _ if is_zero_width(c) => return Some("zero-width-character"),
             '\u{ad}' | '\u{2061}'..='\u{2064}' => return Some("format-character"),
-            '\t' => {}
             _ if c.is_control() => return Some("control-character"),
             _ => {}
         }
@@ -172,7 +157,6 @@ const TOKENS: &[(&str, usize, &str)] = &[
     ("AIza", 35, "-_"),
     ("npm_", 36, ""),
     ("hf_", 30, ""),
-    ("eyJ", 12, "-_"),
 ];
 
 const SECRET_KEYS: &[&str] = &[
@@ -187,13 +171,14 @@ const SECRET_KEYS: &[&str] = &[
     "access_key",
     "access-key",
     "credential",
-    "credentials",
+    "accesskey",
 ];
 
 fn has_credential(text: &str) -> bool {
     (text.contains("-----BEGIN ") && text.contains("PRIVATE KEY"))
         || TOKENS.iter().any(|&(prefix, tail, extra)| has_token(text, prefix, tail, extra))
         || has_token(&text.to_ascii_lowercase(), "bearer ", 20, "-_")
+        || has_jwt(text)
         || has_aws_key(text)
         || has_url_credentials(text)
         || has_secret_assignment(text)
@@ -213,6 +198,28 @@ fn has_token(text: &str, prefix: &str, min_tail: usize, extra: &str) -> bool {
             .take_while(|b| b.is_ascii_alphanumeric() || extra.as_bytes().contains(b))
             .count()
             >= min_tail
+    })
+}
+
+fn has_jwt(text: &str) -> bool {
+    word_starts(text, "eyJ").any(|at| {
+        let mut rest = &text[at..];
+        for prefix in ["eyJ", "eyJ", ""] {
+            let Some(value) = rest.strip_prefix(prefix) else { return false };
+            let n = value
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"-_".contains(b))
+                .count();
+            if n < 8 {
+                return false;
+            }
+            if prefix.is_empty() {
+                return true;
+            }
+            let Some(next) = value[n..].strip_prefix('.') else { return false };
+            rest = next;
+        }
+        false
     })
 }
 
@@ -241,16 +248,22 @@ fn has_secret_assignment(text: &str) -> bool {
             .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
             .map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
         let key = before[key_start..].to_ascii_lowercase();
-        if key.len() >= 64 || !SECRET_KEYS.iter().any(|name| key.ends_with(name)) {
+        let key = key.strip_suffix('s').unwrap_or(&key);
+        if !SECRET_KEYS.iter().any(|name| key.ends_with(name)) {
             return false;
         }
         let after = text[at + 1..].trim_start_matches([' ', '\t']);
         let value = match after.chars().next() {
             Some(quote @ ('"' | '\'')) => after[1..].split(quote).next(),
-            _ => after.split([' ', '\t']).next(),
+            _ => after
+                .split([' ', '\t'])
+                .next()
+                .map(|s| s.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']'])),
         }
         .unwrap_or_default();
-        value.len() >= 8 && !is_reference(value)
+        value.encode_utf16().count() >= 8
+            && !is_reference(value)
+            && value.bytes().any(|b| !b.is_ascii_alphabetic() && !matches!(b, b' ' | b'\t'))
     })
 }
 
@@ -338,17 +351,17 @@ pub fn push_iso(out: &mut String, ms: i64) {
     );
 }
 
-/// Appends `x` as C's `%.15g` does, which is how the released CLI prints scores.
-pub fn push_g15(out: &mut String, x: f64) {
-    let scientific = format!("{x:.14e}");
+/// Appends `x` as C's `%.17g` does, which is how the released CLI prints scores.
+pub fn push_g17(out: &mut String, x: f64) {
+    let scientific = format!("{x:.16e}");
     let (digits, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let trim = |s: &str| match s.contains('.') {
         true => s.trim_end_matches('0').trim_end_matches('.').to_owned(),
         false => s.to_owned(),
     };
-    if (-4..15).contains(&exponent) {
-        let places = usize::try_from(14 - exponent).unwrap_or(0);
+    if (-4..17).contains(&exponent) {
+        let places = usize::try_from(16 - exponent).unwrap_or(0);
         out.push_str(&trim(&format!("{x:.places$}")));
     } else {
         let sign = if exponent < 0 { '-' } else { '+' };
@@ -405,7 +418,7 @@ mod tests {
             ("bad\u{200b}zw", Some("zero-width-character")),
             ("soft\u{ad}hyphen", Some("format-character")),
             ("bell\u{7}", Some("control-character")),
-            ("tab\tis fine", None),
+            ("tab\tis a control", Some("control-character")),
             (github.as_str(), Some("credential")),
             (aws.as_str(), Some("credential")),
             ("password=supersecret123", Some("credential")),
@@ -448,14 +461,14 @@ mod tests {
         for (x, want) in [
             (1e9, "1000000000"),
             (0.5, "0.5"),
-            (1.2199390377855, "1.2199390377855"),
-            (0.1 + 0.2, "0.3"),
-            (1.0 / 3.0, "0.333333333333333"),
-            (0.000_012_5, "1.25e-05"),
-            (1e15, "1e+15"),
+            (1.2199390377855, "1.2199390377854999"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (1.0 / 3.0, "0.33333333333333331"),
+            (0.000_012_5, "1.2500000000000001e-05"),
+            (1e15, "1000000000000000"),
         ] {
             let mut out = String::new();
-            push_g15(&mut out, x);
+            push_g17(&mut out, x);
             assert_eq!(out, want);
         }
     }

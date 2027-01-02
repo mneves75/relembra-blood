@@ -14,6 +14,8 @@ pub struct SearchState {
     pub en: bool
     pub live: bool
     pub memories: Vec<str>
+    pub docs: Vec<Vec<Term>>
+    pub words: Vec<Vec<Piece>>
     pub samples: Vec<str>
     pub query: str
 }
@@ -23,7 +25,10 @@ pub enum SearchMsg { Edit(str) }
 
 pub fn search_init(move p: SearchProps) -> SearchState {
     let query = if p.samples.len() > 0u64 { p.samples[0].clone() } else { "" }
-    SearchState { en: p.en, memories: p.memories, samples: p.samples, query, live: false }
+    let words: Vec<Vec<Piece>> = []
+    for i in 0..p.memories.len() { words.push(pieces(p.memories[i])) }
+    let docs = prepare_docs(p.memories)
+    SearchState { en: p.en, memories: p.memories, docs, words, samples: p.samples, query, live: false }
 }
 
 pub fn search_on(mut s: SearchState, move msg: SearchMsg, mut _cmds: web.Cmds<SearchMsg>) {
@@ -126,8 +131,8 @@ pub fn search_draw(s: SearchState, mut v: web.View<SearchMsg>) {
             }
         }
     }
-    let hits = rank(s.memories, s.query)
     let q = query_terms(s.query)
+    let hits = rank_docs(s.docs, q)
     v.cls("div", "bar search-bar") { v =>
         v.cls("label", "field") { v =>
             v.cls_text("span", "field-name", "relembra find")
@@ -155,9 +160,9 @@ pub fn search_draw(s: SearchState, mut v: web.View<SearchMsg>) {
     let top = if hits.len() > 0u64 { hits[0].score } else { 1.0f64 }
     v.cls("div", "ranks") { v =>
         v.attr("aria-hidden", "true")
-        v.attr("style", "--rows:${s.memories.len()}")
+        v.attr("style", "--rows:${s.docs.len()}")
         let next = hits.len()
-        for i in 0..s.memories.len() {
+        for i in 0..s.docs.len() {
             let place = next
             let score: f64 = 0.0f64
             for k in 0..hits.len() { if hits[k].memory == i { place = k; score = hits[k].score } }
@@ -166,7 +171,7 @@ pub fn search_draw(s: SearchState, mut v: web.View<SearchMsg>) {
             v.el("div", key: key, class: if score > 0.0f64 { "rank" } else { "rank rank-off" }) { v =>
                 v.attr("style", "--at:$place;--part:${std.text.fmt_f32_fixed((score / top).to_f32(), 3u64)}")
                 v.cls("p", "rank-text") { v =>
-                    let parts = pieces(s.memories[i])
+                    let parts = s.words[i]
                     for k in 0..parts.len() {
                         if parts[k].word && score > 0.0f64 && matches(parts[k].text, q) {
                             v.cls_text("mark", "stamp", parts[k].text)

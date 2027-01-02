@@ -8,6 +8,7 @@ version=$(awk -F '"' '/^ *version:/ {print $2; exit}' apps/relembra/package.bloo
 require_version() {
     grep -Fq "$2" "$1" || { echo "$1 disagrees with version $version" >&2; exit 1; }
 }
+require_version site/builder/main.blood "pub const VERSION: str = \"$version\""
 require_version apps/relembra/main.blood "CLI_VERSION: str = \"$version\""
 require_version packages/store_sqlite3/package.blood "version: \"$version\""
 require_version packages/store_sqlite3/c/rb_internal.h "#define RB_VERSION \"$version\""

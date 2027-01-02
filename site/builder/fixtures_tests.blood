@@ -1,10 +1,11 @@
-/// The exhibits against what the released v0.5.0 binary answered (see tools/record.py).
+/// The exhibits against what the released v0.6.0 binary answered (see tools/record.py).
 namespace site
 
 fn check_lang(name: str, l: SearchLang) needs { std.test.Asserts } {
+    let docs = ra.prepare_docs(l.memories)
     for i in 0..l.searches.len() {
         let want = l.searches[i]
-        let got = ra.rank(l.memories, want.query)
+        let got = ra.rank_docs(docs, ra.query_terms(want.query))
         std.test.assert_eq("$name `${want.query}`: matches", got.len(), want.hits.len())
         for k in 0..got.len() {
             std.test.assert_eq("$name `${want.query}`: place $k", got[k].memory, want.hits[k].memory)
