@@ -233,6 +233,7 @@ impl Store {
         let store = Self { db, scope: scope.to_owned() };
         match store.check_current() {
             Ok(()) => Ok(store),
+            Err(Error::Integrity) => Err(Error::Integrity),
             Err(_) => Self::open(path, scope),
         }
     }
@@ -493,11 +494,12 @@ impl Store {
 
     /// The block a session starts with: pinned memories, then recent ones, then ids of the rest.
     pub fn wake(&self, budget: usize) -> Result<Block> {
-        if budget < WAKE_OPEN.len() + WAKE_CLOSE.len() {
+        let frame = WAKE_OPEN.len() + WAKE_CLOSE.len();
+        let tx = self.db.unchecked_transaction()?;
+        let order = self.wake_order(budget.saturating_sub(frame))?;
+        if budget < frame {
             return Err(Error::Budget);
         }
-        let tx = self.db.unchecked_transaction()?;
-        let order = self.wake_order(budget - WAKE_OPEN.len() - WAKE_CLOSE.len())?;
         let sql = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE position = ?1");
         let mut select = self.db.prepare_cached(&sql)?;
         let mut block = Block { text: String::with_capacity(budget.min(1 << 20)), ids: Vec::new() };
@@ -546,12 +548,14 @@ impl Store {
             let mut select = read.prepare_cached(
                 "SELECT 1 FROM exposures WHERE carrier_id = ?1 AND memory_id = ?2",
             )?;
+            let mut erased = read.prepare_cached("SELECT 1 FROM tombstones WHERE id = ?1")?;
             let mut all = true;
             for id in ids {
-                if !select.exists([carrier, id])? {
-                    all = false;
-                    break;
+                // Exposure history survives redaction.
+                if erased.exists([id])? {
+                    return Err(Error::Redacted);
                 }
+                all = all && select.exists([carrier, id])?;
             }
             all
         };
@@ -905,6 +909,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_exposure_rechecks_every_tombstone() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE exposures (carrier_id TEXT, memory_id TEXT, carrier_kind TEXT,
+                                     first_seen INTEGER, PRIMARY KEY (carrier_id, memory_id));
+             CREATE TABLE tombstones (id TEXT PRIMARY KEY);",
+        )?;
+        let mut store = Store { db, scope: "scope".into() };
+        let ids = ["visible".into(), "removed".into()];
+        store.record_exposure("session", &ids)?;
+        store.record_exposure("session", &ids)?;
+        store.db.execute("INSERT INTO tombstones (id) VALUES ('removed')", [])?;
+        assert!(matches!(store.record_exposure("session", &ids), Err(Error::Redacted)));
+        Ok(())
+    }
+
+    #[test]
     fn wake_keeps_late_pins_and_validates_discarded_rows() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
@@ -919,7 +940,9 @@ mod tests {
         let room = 2 * (INDEX_FRAME + 1);
         let order = store.wake_order(room)?;
         assert_eq!(order, [(0, Reverse(9), 9, 1), (0, Reverse(1), 1, 1)]);
+        assert!(matches!(store.wake(1), Err(Error::Budget)));
         store.db.execute("UPDATE memories SET revision_number = 0 WHERE position = 2", [])?;
+        assert!(matches!(store.wake(1), Err(Error::Integrity)));
         for budget in [0, room] {
             assert!(matches!(store.wake_order(budget), Err(Error::Integrity)));
         }
