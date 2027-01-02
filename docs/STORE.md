@@ -69,6 +69,14 @@ visibility. A conversion failure can therefore refuse the request, even for
 a superseded note. Only a live note in the requested scopes can be returned.
 Indexed lookups and wake also check the positions they read. The driver can
 reject an integer outside the JavaScript safe range before XML rendering.
+If recent metadata is invalid, wake falls back to reading the memory
+columns directly. It skips the older position lookups. A stored pin must
+equal 1 to affect ordering or appear as true in the Store API.
+
+The two adapters handle a posting with a missing document differently.
+SQLite counts its position when selecting candidate batches, in session
+then global order. PostgreSQL excludes it from document frequency. Neither
+returns the missing document.
 
 ## Verification
 

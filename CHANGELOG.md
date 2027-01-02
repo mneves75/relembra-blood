@@ -11,8 +11,12 @@
 - Preserve the error reported by MCP `brief` and `find`. Invalid render
   metadata produces an internal error. Check SQLite integer conversions for
   exact IDs, tombstones, index reads and wake candidates, even when the
-  budget cannot fit an empty frame. Skip stem lookups when every document
-  already contains the exact term.
+  budget cannot fit an empty frame. SQLite skips stem lookups when every
+  document already contains the exact term.
+- Read tied SQLite candidates in session-first order. Keep missing document
+  positions in the first batch. PostgreSQL counts only joined documents.
+  Treat only a stored 1 as pinned in SQLite. Skip the wake tail scan if
+  recent metadata already requires a full read.
 - Keep an MCP connection between calls, revalidate schema and access, release
   snapshots promptly and check existing exposures in one read.
 - Bound wake candidates using trusted rows, preserving ties, older pins,

@@ -51,10 +51,10 @@
   Rechecked the same fixture after replacing the tokenizer, preserving
   term lengths and using round-trip scores.
 - Measured 0.5.1 and 0.6.0 against the same 20,000 notes. Dense find used
-  26.116 MB at peak, down from 95.158 MB. Median wake fell from 30.841 to
-  26.188 ms. The macOS executable grew by 82,800 bytes. With a 1,024-byte
-  budget, selective briefs took 6.832 ms longer and dense briefs took
-  25.733 ms less at the median.
+  26.001 MB at peak, down from 95.060 MB. Median wake fell from 13.549 to
+  10.860 ms. The macOS executable grew by 82,800 bytes. With a 1,024-byte
+  budget, selective briefs took 3.123 ms longer and dense briefs took
+  12.320 ms less at the median.
 - Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
   passed 282 cases on macOS. Linux passed all 283 CLI cases with Git 2.98.
   Blood also passed all 137 shared Store cases. Only the
@@ -76,6 +76,10 @@
   after repair. Exact IDs, tombstones and positions differed on 6 of 35
   replies. Index fields and pins differed on 29 of 84. A weak match changed
   2 of 16 replies. All three comparisons matched after the fixes.
+- Compared 25 SQLite replies covering recent metadata, older pins and
+  two-scope order. Five differences became zero. Another 20 replies around
+  the first ranking batch matched after preserving missing positions.
+  PostgreSQL and TypeScript agreed on the surviving document's score.
 - Rechecked both Linux storage backends, the published Node and Bun package
   and the bilingual site. See [verification evidence](tests.json) and
   [measurement and upgrade notes](docs/PERFORMANCE.md).

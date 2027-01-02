@@ -3,8 +3,8 @@
   "baseline": "88c02b6343eb026ec4ce88b391a13e635b8a3d39",
   "reference": "relembra@1.0.0-beta.23",
   "sha256": {
-    "relembra-darwin-arm64": "7989416a47f1f119e3ac8c8d2c8e09b63d3e5efe001a2d69e2732ed1c9ff200c",
-    "relembra-linux-x64": "416c459818c34fac477266a208d8d66b8d4535caef9c5fe8a8ac18f79ca2cbd4",
+    "relembra-darwin-arm64": "428cac504cfcb5aa52861baafc26f789997267192e3acfed5aeb0217237fbdf5",
+    "relembra-linux-x64": "c3423acde68fe39a96ff448a41eda56dc65a2ab12bfc5dccd1b51095ad416f43",
     "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22",
     "reference-tarball": "46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952"
   },
@@ -42,7 +42,7 @@
       "command": "bun scripts/context-parity.ts && bun scripts/audit-parity.ts",
       "expected": "Compare context and audit output",
       "status": "passed",
-      "evidence": "14 CLI renderings, 5 metadata refusals including a full brief, 25 MCP calls and the audit comparison passed. Matched complete error and refusal replies for malformed metadata and unsafe integers, including a one-byte budget, untrusted recent notes, older pins, hidden IDs, tombstones, indexed positions and a damaged row skipped by only one of two searches."
+      "evidence": "16 CLI renderings, 5 metadata refusals including a full brief, 29 MCP calls and the audit comparison passed. Matched complete error and refusal replies for malformed metadata and unsafe integers, including a one-byte budget, untrusted recent notes, older pins, hidden IDs, tombstones, indexed positions, non-boolean pins, fallback scans and two-scope cutoffs with missing documents."
     },
     {
       "id": "durable",
@@ -70,7 +70,7 @@
       "command": "python3 scripts/postgres-e2e.py",
       "expected": "Check PostgreSQL through CLI and MCP",
       "status": "passed",
-      "evidence": "13 groups passed including summary validation, carrier ordering, external changes, schema refusal, rollback, recovery and JSONL exchange."
+      "evidence": "14 groups passed including scoring with an orphaned posting, summary validation, carrier ordering, external changes, schema refusal, rollback, recovery and JSONL exchange."
     },
     {
       "id": "eval",
@@ -98,7 +98,7 @@
       "command": "node scripts/compare-versions.mjs",
       "expected": "Compare the same 20,000 notes to 0.5.1",
       "status": "passed",
-      "evidence": "Dense find median 91.215 to 31.761 ms. Wake median 30.841 to 26.188 ms. Dense brief fell from 54.966 to 29.233 ms and selective brief rose from 10.146 to 16.978 ms. See docs/PERFORMANCE.md."
+      "evidence": "Dense find median 24.950 to 9.096 ms. Wake median 13.549 to 10.860 ms. Dense brief fell from 25.189 to 12.869 ms and selective brief rose from 3.561 to 6.684 ms. See docs/PERFORMANCE.md."
     },
     {
       "id": "bench-program",
@@ -119,7 +119,7 @@
       "command": "cccc --no-cache --min 0 packages/store_sqlite3/c scripts site/tools",
       "expected": "Measure supported targets for pruning",
       "status": "passed",
-      "evidence": "cccc 1.8.0 analyzed 42 files. End-to-end checks cover ranking (104), index selection (44), find (39), guard (10), wake (38), ranked rendering (20), brief validation (26), MCP dispatch (220) and redaction (105). Pruned redundant MCP calls, isolated rendering and score checks and a redundant JSON assertion."
+      "evidence": "cccc 1.8.0 analyzed 42 files. End-to-end checks cover ranking (87), posting collection (15), index selection (47), find (39), guard (10), wake (38), ranked rendering (20), brief validation (26), MCP dispatch (220) and redaction (105). Pruned redundant MCP calls, isolated rendering and score checks and a redundant JSON assertion."
     }
   ]
 }

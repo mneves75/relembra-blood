@@ -181,10 +181,10 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 
 ## Performance and data compatibility
 
-On the same 20,000-note SQLite store, a search matching every note took
-31.761 ms at the median in 0.6.0, down from 91.215 ms in 0.5.1. Peak resident
-memory fell from 95.158 to 26.116 MB. Median `wake` time fell from 30.841 to
-26.188 ms. Checking summary metadata added 6.832 ms to the selective brief.
+On a Mac shared with other builds, a search matching all 20,000 SQLite notes
+took 9.096 ms at the median in 0.6.0, down from 24.950 ms in 0.5.1. Peak resident
+memory fell from 95.060 to 26.001 MB. Median `wake` time fell from 13.549 to
+10.860 ms. Checking summary metadata added 3.123 ms to the selective brief.
 See the [measurements and reproduction steps](docs/PERFORMANCE.md).
 
 The native indexer and guard now share Unicode 17 tables. New and revised

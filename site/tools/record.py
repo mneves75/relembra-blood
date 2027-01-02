@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 BINARY = Path(sys.argv[1]).resolve()
 OUT = Path(sys.argv[2]).resolve()
-PUBLISHED = "7989416a47f1f119e3ac8c8d2c8e09b63d3e5efe001a2d69e2732ed1c9ff200c"
+PUBLISHED = "428cac504cfcb5aa52861baafc26f789997267192e3acfed5aeb0217237fbdf5"
 
 MEMORIES = {
     "pt": [

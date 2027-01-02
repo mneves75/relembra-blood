@@ -9,12 +9,12 @@ process launch and JSON output. Filesystem caches were warm.
 
 | Command | 0.5.1 median / p95 (ms) | 0.6.0 median / p95 (ms) | Peak resident MB, old → new |
 | --- | ---: | ---: | ---: |
-| `find harbor` | 19.813 / 54.236 | 20.539 / 40.803 | 3.867 → 3.768 |
-| `find memory` | 91.215 / 202.175 | 31.761 / 80.594 | 95.158 → 26.116 |
-| `find "memory entry harbor"` | 88.538 / 165.339 | 37.365 / 50.497 | 95.273 → 26.149 |
-| `wake` | 30.841 / 33.476 | 26.188 / 32.284 | 9.110 → 9.667 |
-| `brief harbor --budget 1024` | 10.146 / 14.057 | 16.978 / 25.459 | 3.817 → 8.782 |
-| `brief memory --budget 1024` | 54.966 / 73.446 | 29.233 / 61.109 | 95.093 → 30.212 |
+| `find harbor` | 3.166 / 3.632 | 3.155 / 3.373 | 3.817 → 3.686 |
+| `find memory` | 24.950 / 27.249 | 9.096 / 9.924 | 95.060 → 26.001 |
+| `find "memory entry harbor"` | 33.624 / 35.121 | 12.591 / 14.939 | 95.158 → 25.969 |
+| `wake` | 13.549 / 15.165 | 10.860 / 14.129 | 8.995 → 9.617 |
+| `brief harbor --budget 1024` | 3.561 / 3.788 | 6.684 / 7.054 | 3.752 → 8.733 |
+| `brief memory --budget 1024` | 25.189 / 28.506 | 12.869 / 14.675 | 94.994 → 29.704 |
 
 [The comparison script](../scripts/compare-versions.mjs) alternates the two
 binaries, discards two warm-ups per command and records 30 samples per binary.
@@ -22,15 +22,15 @@ It reports the median of five additional peak RSS readings from macOS
 `/usr/bin/time -l`. It checks the new responses against the TypeScript binary
 before timing. For 0.5.1 it checks wake, briefs and the ordered search IDs
 because the old serializer rounded scores. This run shared the machine with
-other builds. The 0.5.1 dense search reached 202.175 ms at p95. Use the
+other builds. The 0.5.1 dense search reached 27.249 ms at p95. Use the
 paired figures for this run and repeat locally to estimate latency on an
-idle machine. The narrow search was slightly slower at the median.
+idle machine. The narrow search medians were within 0.011 ms of each other.
 
 The 1,024-byte budget keeps both briefs below the old 50-entry ceiling. The
-selective brief costs 6.832 ms more at the median. Checking metadata across
+selective brief costs 3.123 ms more at the median. Checking metadata across
 the scope can dominate a short list of matches. Skipping validation would let
 an invalid covering summary silently pass. The dense brief still benefits
-from the lower cost of ranking. Peak memory for wake rose by 0.557 MB.
+from the lower cost of ranking. Peak memory for wake rose by 0.622 MB.
 
 ```sh
 export TS_ROOT=/absolute/path/to/relembra
@@ -47,8 +47,8 @@ and derive both term lengths and postings from all five words. See
 [site recording](../site/README.md) and [raw samples](../site/data/bench.json)
 for the interleaved comparison with TypeScript and the benchmark-only Rust
 implementation. That run used 60 cold starts and 300 timed warm calls per
-command and size. At 20,000 notes, median warm MCP find took 0.564 ms in
-Blood and 0.563 ms in TypeScript. Median warm note took 0.984 and 1.039 ms,
+command and size. At 20,000 notes, median warm MCP find took 0.161 ms in
+Blood and 0.153 ms in TypeScript. Median warm note took 0.237 and 0.265 ms,
 respectively. Host load and executable digests accompany the raw samples.
 
 ## What changed
@@ -58,17 +58,23 @@ respectively. Host load and executable digests accompany the raw samples.
   rules, including UTF-16 order for equal scores and sequence numbers. The top
   results share a prepared row lookup. Serialized scores use the shortest
   decimal precision that round-trips and follow JavaScript exponent rules.
-- Search skips a stem when all documents match the exact term. SQLite reads
+- SQLite skips a stem when all documents match the exact term. It reads
   both scope lengths, the selected posting count and the posting position.
   A joined query can see more document rows than TypeScript's batched index
   reader. If a document contains an unsafe integer, Blood uses the same
   score thresholds to determine whether TypeScript would read that row.
-  A healthy index skips this calculation.
+  A healthy index skips this calculation. The first batch retains earlier
+  positions on a tie, so the session scope precedes the global scope.
+  SQLite counts a posting before looking up its document. A missing document
+  can still occupy a batch slot. PostgreSQL joins the rows first and counts
+  only postings with a matching document.
 - Wake uses the byte budget to bound the number of possible entries. It can
   discard older unpinned candidates only when enough trusted pins or uncovered
   notes already fill the bound. It keeps ties and falls back to a full scan
-  when there are too few trusted candidates. Whole memory entries form a
-  prefix, followed by index lines.
+  when there are too few trusted candidates. Invalid recent metadata also
+  triggers a full read in SQLite. That read omits the older positions that
+  the normal tail scan would convert. Whole memory entries form a prefix,
+  followed by index lines.
 - Brief validates matching revisions and covering summaries before limiting
   the rendered entries. It checks invalid rows against the complete set of
   matched positions without fetching every note body. Redaction orders the
