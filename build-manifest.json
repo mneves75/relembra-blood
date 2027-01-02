@@ -3,11 +3,11 @@
   "runtime": "/relembra-blood/assets/blood-boot.5adf3cdc3b94.js",
   "tap_runtime": "/relembra-blood/assets/blood-tap.321feae30392.js",
   "boot_runtime": "/relembra-blood/assets/blood-boot.5adf3cdc3b94.js",
-  "bytes": {"runtime_js":{"raw":34549,"gzip":12971},"lazy_js":{"raw":47680,"gzip":17306},"user_js":{"raw":5564,"gzip":1983},"wasm":{"raw":494333,"gzip":195287}},
+  "bytes": {"runtime_js":{"raw":34549,"gzip":12971},"lazy_js":{"raw":47680,"gzip":17306},"user_js":{"raw":5564,"gzip":1983},"wasm":{"raw":338561,"gzip":129376}},
   "assets": {
     "site.css": "/relembra-blood/assets/site.bea6bb8730f4.css",
     "canvas2d.js": "/relembra-blood/assets/canvas2d.e4d8cc59fbeb.js",
-    "exhibits.wasm": "/relembra-blood/assets/exhibits.52d54af2384b.wasm",
+    "exhibits.wasm": "/relembra-blood/assets/exhibits.e841d57094af.wasm",
     "blood-tap.js": "/relembra-blood/assets/blood-tap.321feae30392.js",
     "blood-motion.js": "/relembra-blood/assets/blood-motion.330bb8404604.js",
     "blood-net.js": "/relembra-blood/assets/blood-net.a3f5ff3598bd.js",
@@ -15,7 +15,7 @@
     "blood-boot.js": "/relembra-blood/assets/blood-boot.5adf3cdc3b94.js"
   },
   "pages": [
-    {"route":"/","file":"index.html","tier":2,"html_bytes":52279,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":494333,"islands":7},
-    {"route":"/en","file":"en/index.html","tier":2,"html_bytes":51443,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":494333,"islands":7}
+    {"route":"/","file":"index.html","tier":2,"html_bytes":52022,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7},
+    {"route":"/en","file":"en/index.html","tier":2,"html_bytes":51157,"js_bytes":40113,"runtime_js_bytes":34549,"lazy_js_bytes":47680,"user_js_bytes":5564,"wasm_bytes":338561,"islands":7}
   ]
 }
