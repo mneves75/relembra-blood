@@ -3,7 +3,7 @@
 Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI with native storage for SQLite schema 6 and PostgreSQL schema 4.
 
 [Try the interactive examples](https://mneves75.github.io/relembra-blood/) or
-[download v0.6.0](https://github.com/mneves75/relembra-blood/releases/tag/v0.6.0).
+[download v0.6.1](https://github.com/mneves75/relembra-blood/releases/tag/v0.6.1).
 
 ## Install the CLI
 
@@ -18,7 +18,7 @@ Run this in an empty directory on Apple Silicon macOS or x86-64 Linux with glibc
     Linux-x86_64) asset=relembra-linux-x64 ;;
     *) echo "Build from source on this platform" >&2; exit 1 ;;
   esac
-  release=https://github.com/mneves75/relembra-blood/releases/download/v0.6.0
+  release=https://github.com/mneves75/relembra-blood/releases/download/v0.6.1
   curl -fsSLO "$release/$asset"
   curl -fsSLO "$release/SHA256SUMS"
   grep "  $asset$" SHA256SUMS > "$asset.sha256"
@@ -38,9 +38,9 @@ the integration snippets. Keep private backups of important stores.
 
 ## Use from Node or Bun
 
-The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23)
-exposes `relembra/blood` in 1.0.0-beta.23. Supply an absolute path to the verified
-0.6.0 executable. The package does not install or locate a binary for you.
+The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.24)
+exposes `relembra/blood` (tested against `1.0.0-beta.24`). Supply an absolute path to the verified
+0.6.1 executable. The package does not install or locate a binary for you.
 
 ```ts
 import { createRelembra } from "relembra";
@@ -181,11 +181,13 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 
 ## Performance and data compatibility
 
-On a Mac shared with other builds, a search matching all 20,000 SQLite notes
-took 9.096 ms at the median in 0.6.0, down from 24.950 ms in 0.5.1. Peak resident
-memory fell from 95.060 to 26.001 MB. Median `wake` time fell from 13.549 to
-10.860 ms. Checking summary metadata added 3.123 ms to the selective brief.
-See the [measurements and reproduction steps](docs/PERFORMANCE.md).
+On a shared M5 Pro, a search matching all 20,000 SQLite notes took
+9.647 ms at the median in 0.6.1, down from 12.203 ms in the same run with
+0.6.0. Peak resident memory fell from 26.001 to 7.684 MB. Version 0.6.1
+sizes ranking memory to the query, fetches wake content after ordering
+keys, and sends each document's PostgreSQL postings in one round trip.
+See the
+[paired measurements and reproduction steps](docs/PERFORMANCE.md).
 
 The native indexer and guard now share Unicode 17 tables. New and revised
 notes use the updated tokenizer. Opening an existing store preserves its
@@ -194,7 +196,7 @@ index that missed Unicode terms, verify a JSONL export in a separate fresh
 store before switching. Keep the original store and its backup.
 
 Check older imports for identifiers longer than 128 UTF-8 bytes. Version
-0.5.0 could accept up to 256 bytes. Like the TypeScript reference, 0.6.0
+0.5.0 could accept up to 256 bytes. Like the TypeScript reference, 0.6.1
 can refuse `wake` or `retract` on those records. See the
 [upgrade guidance](docs/PERFORMANCE.md#reference-and-upgrade-limits).
 

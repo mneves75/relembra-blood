@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 use rusqlite::config::DbConfig;
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
@@ -38,6 +39,9 @@ const WAKE_OPEN: &str = "<wake>\n";
 const WAKE_CLOSE: &str = "</wake>";
 /// An index entry without its id. No line that names a memory is shorter.
 const INDEX_FRAME: usize = "<index id=\"\"/>\n".len();
+
+/// Trust/pin tier, newest sequence first, position, id bytes.
+type WakeKey = (u8, Reverse<i64>, i64, usize);
 
 /// One row of `memories`.
 #[derive(Debug, Clone)]
@@ -229,6 +233,7 @@ impl Store {
         let store = Self { db, scope: scope.to_owned() };
         match store.check_current() {
             Ok(()) => Ok(store),
+            Err(Error::Integrity) => Err(Error::Integrity),
             Err(_) => Self::open(path, scope),
         }
     }
@@ -294,46 +299,79 @@ impl Store {
             return Ok(Found { hits: Vec::new(), no_terms: false });
         };
 
-        let mut scores: HashMap<i64, Score> = HashMap::new();
-        for word in words {
-            let mut matched: HashMap<i64, f64> = HashMap::new();
+        let scores = self.scores(words, keep_stops, docs, average)?;
+        self.live_hits(scores, limit)
+    }
+
+    fn scores(
+        &self,
+        words: Vec<&str>,
+        keep_stops: bool,
+        docs: f64,
+        average: f64,
+    ) -> Result<HashMap<i64, Score>> {
+        let mut scores = HashMap::new();
+        for (i, word) in words.into_iter().enumerate() {
             for (form, term, weight) in
                 [(0, word, 1.0), (1, text::stem(word).as_str(), STEM_WEIGHT)]
             {
+                if form == 1 && !self.has_new_stem_match(term, keep_stops, &scores, i)? {
+                    continue;
+                }
                 let postings = self.postings(form, term, keep_stops)?;
+                if scores.is_empty() {
+                    scores.reserve(postings.len());
+                }
                 let count = postings.len() as f64;
                 let idf = (1.0 + (docs - count + 0.5) / (count + 0.5)).ln();
                 for p in postings {
+                    let score = scores.entry(p.position).or_insert(Score {
+                        seq: p.seq,
+                        total: 0.0,
+                        last_term: None,
+                    });
+                    // Both lists contribute to their own document frequency, but
+                    // an exact hit already scored for this word wins over its stem.
+                    if score.last_term == Some(i) {
+                        continue;
+                    }
+                    score.last_term = Some(i);
                     let norm = BM25_K1 * (1.0 - BM25_B + (BM25_B * p.length) / average);
-                    let part = weight * ((idf * p.count * (BM25_K1 + 1.0)) / (p.count + norm));
-                    // The word as written comes first and wins over its stem.
-                    matched.entry(p.position).or_insert(part);
-                    scores.entry(p.position).or_insert(Score { seq: p.seq, total: 0.0 });
-                }
-            }
-            for (position, part) in matched {
-                if let Some(score) = scores.get_mut(&position) {
-                    score.total += part;
+                    score.total += weight * ((idf * p.count * (BM25_K1 + 1.0)) / (p.count + norm));
                 }
             }
         }
 
+        Ok(scores)
+    }
+
+    fn live_hits(&self, scores: HashMap<i64, Score>, limit: usize) -> Result<Found> {
         let mut ranked: Vec<(i64, Score)> =
             scores.into_iter().filter(|(_, score)| score.total > 0.0).collect();
-        ranked.sort_unstable_by(|(_, a), (_, b)| {
+        let best_first = |(_, a): &(i64, Score), (_, b): &(i64, Score)| {
             b.total.total_cmp(&a.total).then_with(|| b.seq.cmp(&a.seq))
-        });
+        };
+        let prefix = limit.min(ranked.len());
+        if ranked.len() > prefix {
+            ranked.select_nth_unstable_by(prefix, best_first);
+        }
+        ranked[..prefix].sort_unstable_by(best_first);
 
         let sql = format!(
             "SELECT {MEMORY_COLUMNS}, (SELECT memory_id FROM term_docs d WHERE d.position = m.position) \
              FROM memories m WHERE position = ?1 AND status = 'live'"
         );
         let mut select = self.db.prepare_cached(&sql)?;
-        let mut hits = Vec::with_capacity(limit.min(ranked.len()));
-        for (position, score) in ranked {
+        let mut hits = Vec::with_capacity(prefix);
+        for i in 0..ranked.len() {
             if hits.len() == limit {
                 break;
             }
+            // A stale posting may have displaced a live result from the prefix.
+            if i == prefix {
+                ranked[prefix..].sort_unstable_by(best_first);
+            }
+            let (position, score) = &ranked[i];
             let row = select
                 .query_row([position], |row| Ok((Memory::from_row(row)?, row.get(13)?)))
                 .optional()?;
@@ -363,6 +401,32 @@ impl Store {
         }))
     }
 
+    /// Exact matches win. If they cover the stem's entire posting list, no
+    /// document needs its stem score. Otherwise join the full list for IDF.
+    fn has_new_stem_match(
+        &self,
+        stem: &str,
+        keep_stops: bool,
+        scores: &HashMap<i64, Score>,
+        word: usize,
+    ) -> Result<bool> {
+        let mut select = self.db.prepare_cached(
+            "SELECT position, count_all, count_kept FROM term_postings \
+             WHERE scope = ?1 AND form = 1 AND term = ?2",
+        )?;
+        let mut rows = select.query([&self.scope, stem])?;
+        let column = if keep_stops { 1 } else { 2 };
+        while let Some(row) = rows.next()? {
+            let position: i64 = row.get(0)?;
+            if row.get::<_, i64>(column)? > 0
+                && scores.get(&position).is_none_or(|s| s.last_term != Some(word))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn postings(&self, form: i64, term: &str, keep_stops: bool) -> Result<Vec<Posting>> {
         let mut select = self.db.prepare_cached(
             "SELECT p.position, p.count_all, p.count_kept, d.seq, d.length_all, d.length_kept \
@@ -383,41 +447,59 @@ impl Store {
         Ok(out)
     }
 
+    /// Validate the entire live scope, including rows beyond the output budget.
+    fn wake_order(&self, room: usize) -> Result<Vec<WakeKey>> {
+        let mut select = self.db.prepare_cached(
+            "SELECT position, seq, pinned, id, revision_number, revised_at, provenance \
+             FROM memories WHERE scope = ?1 AND status = 'live'",
+        )?;
+        let mut rows = select.query([&self.scope])?;
+        // An id needs at least one byte even in the shortest index entry.
+        let capacity = room / (INDEX_FRAME + 1);
+        let mut order = Vec::new();
+        let marker = memchr::memmem::Finder::new(br#""trust":"untrusted""#);
+        while let Some(row) = rows.next()? {
+            // The scope is already equal to the validated text parameter.
+            let ValueRef::Text(id) = row.get_ref(3)? else { return Err(Error::Integrity) };
+            if !(1..=128).contains(&id.len())
+                || !matches!(row.get_ref(4)?, ValueRef::Integer(1..=9_007_199_254_740_991))
+                || !matches!(
+                    row.get_ref(5)?,
+                    ValueRef::Integer(-8_640_000_000_000_000..=8_640_000_000_000_000)
+                )
+            {
+                return Err(Error::Integrity);
+            }
+            if capacity == 0 {
+                continue;
+            }
+            let untrusted =
+                matches!(row.get_ref(6)?, ValueRef::Text(p) if marker.find(p).is_some());
+            let tier = if untrusted { 2 } else { u8::from(!row.get::<_, bool>(2)?) };
+            order.push((tier, Reverse(row.get(1)?), row.get(0)?, id.len()));
+            // Once a key falls outside the best prefix, no later row can
+            // bring it back. Partition in batches to keep the scan linear.
+            if order.len() == capacity * 2 {
+                order.select_nth_unstable(capacity);
+                order.truncate(capacity);
+            }
+        }
+        if order.len() > capacity {
+            order.select_nth_unstable(capacity);
+            order.truncate(capacity);
+        }
+        order.sort_unstable();
+        Ok(order)
+    }
+
     /// The block a session starts with: pinned memories, then recent ones, then ids of the rest.
     pub fn wake(&self, budget: usize) -> Result<Block> {
-        if budget < WAKE_OPEN.len() + WAKE_CLOSE.len() {
+        let frame = WAKE_OPEN.len() + WAKE_CLOSE.len();
+        let tx = self.db.unchecked_transaction()?;
+        let order = self.wake_order(budget.saturating_sub(frame))?;
+        if budget < frame {
             return Err(Error::Budget);
         }
-        let tx = self.db.unchecked_transaction()?;
-        // Order by small keys first, so that only the rows that are shown get read in full.
-        // Validate every live row's metadata here, matching TS render.ts validate phase.
-        let mut order: Vec<(u8, Reverse<i64>, i64, u32)> = {
-            let mut select = self.db.prepare_cached(
-                "SELECT CASE WHEN instr(provenance, '\"trust\":\"untrusted\"') THEN 2 \
-                             WHEN pinned THEN 0 ELSE 1 END, seq, position, octet_length(id), \
-                        CASE WHEN typeof(id) != 'text' OR id = '' OR octet_length(id) > 128 \
-                               OR typeof(scope) != 'text' OR scope = '' OR octet_length(scope) > 256 \
-                               OR typeof(revision_number) != 'integer' OR revision_number < 1 OR revision_number > 9007199254740991 \
-                               OR typeof(revised_at) != 'integer' OR revised_at < -8640000000000000 OR revised_at > 8640000000000000 \
-                             THEN 1 ELSE 0 END \
-                 FROM memories WHERE scope = ?1 AND status = 'live'",
-            )?;
-            let rows = select.query_map([&self.scope], |row| {
-                let bad_meta: i64 = row.get(4)?;
-                Ok((bad_meta, (row.get(0)?, Reverse(row.get(1)?), row.get(2)?, row.get(3)?)))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (bad_meta, key) = row?;
-                if bad_meta != 0 {
-                    return Err(Error::Integrity);
-                }
-                out.push(key);
-            }
-            out
-        };
-        order.sort_unstable();
-
         let sql = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE position = ?1");
         let mut select = self.db.prepare_cached(&sql)?;
         let mut block = Block { text: String::with_capacity(budget.min(1 << 20)), ids: Vec::new() };
@@ -426,7 +508,7 @@ impl Store {
         let mut index_only = false;
         for (_, _, position, id_bytes) in order {
             let start = block.text.len();
-            if start + INDEX_FRAME + id_bytes as usize > end {
+            if start + INDEX_FRAME + id_bytes > end {
                 break;
             }
             let memory = select.query_row([position], Memory::from_row)?;
@@ -457,16 +539,27 @@ impl Store {
 
     /// Records which memories a reader received, so that erasing one can name who has it.
     pub fn record_exposure(&mut self, carrier: &str, ids: &[String]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        // A fresh snapshot after rendering, with one WAL lock for the whole batch.
+        let read = self.db.transaction()?;
         let seen = {
-            let mut select = self.db.prepare_cached(
+            let mut select = read.prepare_cached(
                 "SELECT 1 FROM exposures WHERE carrier_id = ?1 AND memory_id = ?2",
             )?;
+            let mut erased = read.prepare_cached("SELECT 1 FROM tombstones WHERE id = ?1")?;
             let mut all = true;
             for id in ids {
+                // Exposure history survives redaction.
+                if erased.exists([id])? {
+                    return Err(Error::Redacted);
+                }
                 all = all && select.exists([carrier, id])?;
             }
             all
         };
+        read.commit()?;
         if seen {
             return Ok(());
         }
@@ -523,16 +616,22 @@ impl Store {
                      VALUES (?1, 'note', ?2, ?3, ?4)",
                 )?
                 .execute(params![seq, id, self.scope, body])?;
-                let position: i64 = tx
+                // Schema 6 declares position INTEGER PRIMARY KEY (the rowid).
+                let position = tx
                     .prepare_cached(
                         "INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, \
                          text, revised_at, provenance, status) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?5, ?7, 'live') RETURNING position",
+                         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?5, ?7, 'live')",
                     )?
-                    .query_row(
-                        params![id, self.scope, seq, draft.pinned, now, draft.text, provenance],
-                        |row| row.get(0),
-                    )?;
+                    .insert(params![
+                        id,
+                        self.scope,
+                        seq,
+                        draft.pinned,
+                        now,
+                        draft.text,
+                        provenance
+                    ])?;
                 index(&tx, position, &id, &self.scope, seq, draft.text)?;
                 tx.prepare_cached(
                     "INSERT INTO ops (principal_id, op_id, fingerprint, memory_id, at, seq) \
@@ -603,6 +702,7 @@ struct Posting {
 #[derive(Debug)]
 struct Score {
     seq: i64,
+    last_term: Option<usize>,
     total: f64,
 }
 
@@ -739,9 +839,11 @@ pub fn sha256_hex(s: &str) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        text::push_fmt(&mut out, format_args!("{b:02x}"));
+    for &b in bytes {
+        out.push(char::from(HEX[usize::from(b >> 4)]));
+        out.push(char::from(HEX[usize::from(b & 15)]));
     }
     out
 }
@@ -800,4 +902,50 @@ fn check_owner(meta: &fs::Metadata, right_type: bool) -> Result<()> {
         return Err(Error::StoreFile("mode"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_exposure_rechecks_every_tombstone() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE exposures (carrier_id TEXT, memory_id TEXT, carrier_kind TEXT,
+                                     first_seen INTEGER, PRIMARY KEY (carrier_id, memory_id));
+             CREATE TABLE tombstones (id TEXT PRIMARY KEY);",
+        )?;
+        let mut store = Store { db, scope: "scope".into() };
+        let ids = ["visible".into(), "removed".into()];
+        store.record_exposure("session", &ids)?;
+        store.record_exposure("session", &ids)?;
+        store.db.execute("INSERT INTO tombstones (id) VALUES ('removed')", [])?;
+        assert!(matches!(store.record_exposure("session", &ids), Err(Error::Redacted)));
+        Ok(())
+    }
+
+    #[test]
+    fn wake_keeps_late_pins_and_validates_discarded_rows() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE memories AS
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 10)
+             SELECT n AS position, n AS seq, n IN (1,9,10) AS pinned, cast(n AS TEXT) AS id,
+                    1 AS revision_number, 0 AS revised_at, 'scope' AS scope, 'live' AS status,
+                    CASE WHEN n = 10 THEN '{\"trust\":\"untrusted\"}' ELSE '{}' END AS provenance
+             FROM ids;",
+        )?;
+        let store = Store { db, scope: "scope".into() };
+        let room = 2 * (INDEX_FRAME + 1);
+        let order = store.wake_order(room)?;
+        assert_eq!(order, [(0, Reverse(9), 9, 1), (0, Reverse(1), 1, 1)]);
+        assert!(matches!(store.wake(1), Err(Error::Budget)));
+        store.db.execute("UPDATE memories SET revision_number = 0 WHERE position = 2", [])?;
+        assert!(matches!(store.wake(1), Err(Error::Integrity)));
+        for budget in [0, room] {
+            assert!(matches!(store.wake_order(budget), Err(Error::Integrity)));
+        }
+        Ok(())
+    }
 }

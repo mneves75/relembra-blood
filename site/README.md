@@ -25,7 +25,7 @@ script selects by itself. This folder is its own workspace, so the product stays
 - `app/` has one file per exhibit, plus `raster.blood` (the halftone rings) and `motion.blood`
   (time: an exhibit at rest asks for no frames).
 - `builder/` writes the HTML. `home.blood` and `closing.blood` hold the text of the page.
-- `data/` holds what was recorded from the released v0.6.0 binary, and in `bench.json` also from the
+- `data/` holds what was recorded from the released v0.6.1 binary, and in `bench.json` also from the
   TypeScript release and the Rust build. The tests compare the exhibits with it.
 - `tools/record.py` and `tools/bench.mjs` make those files. Both check each binary's SHA-256 first
   and use synthetic data only.

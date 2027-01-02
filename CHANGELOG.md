@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1 — 2027-01-02
+
+- Store document positions in encounter order and size BM25 frequencies
+  to the query. Damaged-index checks can replay that order directly.
+- Rank SQLite wake keys before reading note bodies. Scopes with summaries
+  or exceptional metadata still run the full coverage and conversion checks.
+- Send a note's exact and stem postings to PostgreSQL in one parameterized
+  statement. SQLite binds scope and position once per document.
+- Search the sorted stop-word list and copy runs of plain UTF-8 when
+  rendering JSON. Keep SQLite 6, PostgreSQL 4, CLI, JSONL and MCP contracts.
+- Optimize the benchmark-only Rust program (`site/tools/rust`): borrow SQLite
+  wake columns instead of repeating SQL metadata expressions, suppress
+  redundant stem joins on full exact matches, check warm MCP exposures in one
+  read transaction while rechecking every tombstone, insert notes via rowid,
+  and refresh `site/data/bench.json` against TypeScript `1.0.0-beta.24`.
+
 ## 0.6.0 — 2027-01-02
 
 - Reduce search allocations, preserve full-length terms, reuse result lookups

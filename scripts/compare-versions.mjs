@@ -1,4 +1,4 @@
-// macOS: BASELINE_BIN=/path/to/v0.5.1 TS_BIN=/path/to/beta.23 node scripts/compare-versions.mjs
+// macOS: BASELINE_BIN=/path/to/v0.6.0 TS_BIN=/path/to/beta.23 node scripts/compare-versions.mjs
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -29,7 +29,9 @@ function stats(samples) {
 
 try {
   const ts = resolve(TS_BIN);
-  for (const bin of [ts, ...Object.values(bins)]) console.log(run(bin, ["--version"]).stdout.trim());
+  const versions = [ts, ...Object.values(bins)].map((bin) => run(bin, ["--version"]).stdout.trim());
+  for (const name of versions) console.log(name);
+  const roundedScores = /^relembra 0\.5\.\d+$/.test(versions[1]);
   run(ts, ["init"]);
   seed(home, 20000, scope);
   // Keep the brief below the old 50-entry ceiling so both versions render the same bytes.
@@ -43,7 +45,7 @@ try {
     const old = JSON.parse(run(bins.baseline, args).stdout);
     // 0.5.x rounded scores to 15 significant digits. Require the new binary to match every bit.
     const ids = (d) => d.data.results.map((hit) => hit.memory.id);
-    if (cmd[0] === "find") assert.deepEqual(ids(old), ids(expected));
+    if (roundedScores && cmd[0] === "find") assert.deepEqual(ids(old), ids(expected));
     else assert.deepEqual(old, expected);
     const samples = { baseline: [], candidate: [] };
     const rss = { baseline: [], candidate: [] };
