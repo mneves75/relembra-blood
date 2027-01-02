@@ -201,6 +201,14 @@ def exercise(root):
             cli("note", "orion", settings=bound)
         sql(f"UPDATE brief_bound.memories SET revised_at=9000000000000000 WHERE id='{summary}'")
         cli("brief", "orion", "--budget", "145", settings=bound, error="internal")
+        # PostgreSQL converts bigint without SQLite's range exception. Only the
+        # query that needs this revision should fail to render.
+        cli("note", "jupiter", settings=bound)
+        sql(f"UPDATE brief_bound.memories SET revised_at=9007199254740992 WHERE id='{summary}'")
+        failed, recovered = mcp(("brief", {"topic": "orion", "budget": 145}),
+                                ("brief", {"topic": "jupiter"}), settings=bound)
+        assert failed["error"]["data"]["code"] == "internal"
+        assert "jupiter" in recovered["result"]["content"][0]["text"]
         sql(f"UPDATE brief_bound.memories SET revised_at=noted_at WHERE id='{summary}'")
         assert cli("brief", "orion", "--budget", "145", settings=bound)["memoryIds"] == []
         carriers = ["client-\U0001f600", "client-\ue000"]

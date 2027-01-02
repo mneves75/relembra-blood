@@ -21,23 +21,20 @@ function compare(...args: string[]) {
   comparisons++;
   return expected;
 }
-function mcp(bin: string) {
-  const calls = [
-    { name: "find", arguments: { query: "signal", budget: 205 } },
-    { name: "brief", arguments: { topic: "signal" } },
-    { name: "wake", arguments: { budget: 220 } },
-  ];
+let mcpCalls = 0;
+function compareMcp(calls: { name: string; arguments: Record<string, unknown> }[]) {
   const messages = [
     { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "context", version: "1" } } },
     { method: "notifications/initialized", params: {} },
     ...calls.map((params, i) => ({ id: i + 2, method: "tools/call", params })),
   ].map((r) => JSON.stringify({ jsonrpc: "2.0", ...r })).join("\n");
-  const replies = run(bin, ["mcp"], messages + "\n").trim().split("\n").map((line) => JSON.parse(line));
-  return calls.map((call, i) => {
-    const reply = replies.find((r) => r.id === i + 2)?.result;
-    assert.ok(reply?.content[0].text.startsWith("<" + call.name + ">\n"));
-    return reply;
-  });
+  const replies = (bin: string) => run(bin, ["mcp"], messages + "\n")
+    .trim().split("\n").map((line) => JSON.parse(line)).filter((r) => r.id !== 1);
+  const expected = replies(ts);
+  assert.deepEqual(expected.map((r) => r.id), calls.map((_, i) => i + 2));
+  assert.deepEqual(replies(native), expected);
+  mcpCalls += calls.length;
+  return expected;
 }
 
 try {
@@ -54,7 +51,13 @@ try {
   assert.equal(compare("pending").memories.length, 1);
   assert.equal(compare("brief", "signal").memoryIds.length, 4);
   compare("wake");
-  assert.deepEqual(mcp(native), mcp(ts));
+  const calls = [
+    { name: "find", arguments: { query: "signal", budget: 205 } },
+    { name: "brief", arguments: { topic: "signal" } },
+    { name: "wake", arguments: { budget: 220 } },
+  ];
+  compareMcp(calls).forEach((reply, i) =>
+    assert.ok(reply.result.content[0].text.startsWith("<" + calls[i].name + ">\n")));
   env.RELEMBRA_SCOPE = "global";
   json(ts, ["note", "global fact", "--pin"]);
   env.RELEMBRA_SCOPE = "project";
@@ -90,17 +93,40 @@ try {
     assert.equal(results[1].status, results[0].status, "invalid metadata after overflow");
     assert.deepEqual(JSON.parse(results[1].stdout), JSON.parse(results[0].stdout));
   };
+  const ranked = (query: string) => compareMcp([
+    { name: "brief", arguments: { topic: "orion", budget: 145 } },
+    { name: "find", arguments: { query } },
+  ]);
   bad(summary);
   for (let i = 0; i < 4; i++) json(ts, ["note", "orion"]);
   // The summary covers a hit that is now outside the ranked prefix.
   bad(summary);
+  for (const reply of ranked("aggregate")) assert.equal(reply.error.data.code, "internal");
   const other = json(ts, ["note", "jupiter"]).memory.id;
   const unrelated = json(ts, ["summarize", "independent", "--of", other + "@1"]).memory.id;
   bad("", unrelated);
+  // A driver range error is a tool refusal, even in the same RPC session.
+  for (const reply of ranked("independent")) assert.equal(reply.result.content[0].text, "refused: invalid-argument");
   bad(target, other);
   bad(target);
   compare("brief", "aggregate");
-  console.log("Context parity:", comparisons, "CLI renderings, 5 metadata refusals and 3 MCP calls");
+  // Neither damaged row is loaded by the bounded brief. Full reads must refuse them.
+  const db = new Database(join(env.RELEMBRA_HOME, "relembra.db"));
+  try {
+    db.run("UPDATE memories SET revised_at=noted_at,seq=9007199254740992 WHERE id=?", [target]);
+    db.run("UPDATE memories SET noted_at=9007199254740992 WHERE id=?", [summary]);
+  } finally {
+    db.close();
+  }
+  const [bounded, ...refused] = compareMcp([
+    { name: "brief", arguments: { topic: "orion", budget: 145 } },
+    { name: "find", arguments: { query: "aggregate" } },
+    { name: "find", arguments: { query: target } },
+    { name: "wake", arguments: {} },
+  ]);
+  assert.ok(bounded.result.content[0].text.startsWith("<brief>"));
+  for (const reply of refused) assert.equal(reply.result.content[0].text, "refused: invalid-argument");
+  console.log("Context parity:", comparisons, "CLI renderings, 5 metadata refusals and", mcpCalls, "MCP calls");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -2164,16 +2164,16 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             if (rc == RB_OK && empty_t) rb_sb_puts(&xml, is_find
                 ? "\n[emptyQueryTerms: query yielded no searchable terms; rephrase with concrete words]"
                 : "\n[emptyQueryTerms: topic yielded no searchable terms; rephrase with concrete words]");
-            if (rc != RB_OK || xml.oom) {
-                mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                if (rc == RB_ERR_BUDGET) mcp_emit_refusal(id, "budget", modern);
-                else mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}");
-                return RB_OK;
-            }
+            if (rc == RB_OK && xml.oom) rc = RB_ERR_IO;
+            if (rc != RB_OK) rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "ranked context failed");
         } else {
             rc = rb_compose_wake_db(db, session_scope, (global_scope && global_scope[0]) ? global_scope : NULL,
                                     budget, carrier_id, "mcp", &xml, &rendered, err_buf, err_cap);
-            if (rc != RB_OK) { mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
+        }
+        if (rc != RB_OK) {
+            mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+            mcp_err_from_json(id, err_buf, modern);
+            return RB_OK;
         }
         if (is_find || is_brief) {
             rc = rb_ensure_exposures(&db, carrier_id, "mcp", &rendered, NULL);

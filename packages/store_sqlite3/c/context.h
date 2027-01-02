@@ -36,16 +36,26 @@ static int prepare_pending(RbDb *db, RbStmt **stmt) {
 #define CTX_INVALID(bytes) \
     bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
     "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000"
-#define CTX_UNSAFE "m.revision_number NOT BETWEEN -9007199254740991 AND 9007199254740991 " \
-    "OR m.revised_at NOT BETWEEN -9007199254740991 AND 9007199254740991"
-#define CTX_WAKE(tier_of, bytes, id_order) \
-    ", recent AS (SELECT m.id,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
+#define CTX_OVERFLOW(col) col " NOT BETWEEN -9007199254740991 AND 9007199254740991"
+#define CTX_REV_OVERFLOW CTX_OVERFLOW("m.revision_number") " OR " CTX_OVERFLOW("m.revised_at")
+#define CTX_ROW_OVERFLOW CTX_OVERFLOW("m.seq") " OR " CTX_OVERFLOW("m.noted_at")
+#define CTX_SQLITE_BYTES "length(CAST(m.id AS BLOB))"
+/* seq and noted_at are not render metadata. SQLite only converts them for
+   rows fetched by wakeCandidates, or on a full read after bad metadata. */
+#define CTX_WAKE_OVERFLOW CTX_REV_OVERFLOW " OR ((" CTX_ROW_OVERFLOW ") AND (" \
+    "m.pinned OR m.sources IS NOT NULL OR m.position >= (SELECT min(position) FROM recent) " \
+    "OR m.seq >= (SELECT min(seq) FROM recent) OR EXISTS (SELECT 1 FROM memories sm,json_each(sm.sources) j " \
+    "WHERE sm.scope=?1 AND sm.status='live' AND json_extract(j.value,'$.memoryId')=m.id) " \
+    "OR EXISTS (SELECT 1 FROM memories m WHERE m.scope=?1 AND m.status='live' AND (" CTX_INVALID(CTX_SQLITE_BYTES) "))))"
+#define CTX_WAKE(tier_of, bytes, id_order, overflow, extra) \
+    ", recent AS (SELECT m.id,m.position,m.seq,m.sources,m.pinned," tier_of("m") " AS tier FROM memories m " \
     "WHERE m.scope=?1 AND m.status='live' ORDER BY m.position DESC LIMIT (?2+32)), " \
     "cutoff AS (SELECT min(seq) AS oldest FROM recent WHERE tier>0 AND " \
     "(pinned OR (sources IS NULL AND id NOT IN (SELECT id FROM covered))) HAVING count(*)>=?2) " \
-    "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned FROM live m " \
-    "WHERE m.pinned OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " " \
-    "ORDER BY CASE WHEN " CTX_UNSAFE " THEN -2 WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
+    "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned," \
+    "CASE WHEN " overflow " THEN 1 ELSE 0 END AS range_error FROM live m " \
+    "WHERE m.pinned OR m.seq>=coalesce((SELECT oldest FROM cutoff),-9223372036854775808) OR " CTX_INVALID(bytes) " OR " extra " " \
+    "ORDER BY range_error DESC,CASE WHEN " CTX_INVALID(bytes) " THEN -1 ELSE " \
     "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
     "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
     "m.seq DESC," id_order " ASC LIMIT ?2"
@@ -77,8 +87,9 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
         return pinned_json && pinned_json->oom ? RB_ERR_IO : RB_OK;
     }
     RbStmt *s = NULL;
-    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID)
-                             : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, "length(CAST(m.id AS BLOB))", CTX_SQLITE_ID);
+    const char *sql = db->pg
+        ? CTX_PG_COVERAGE CTX_WAKE(CTX_PG_TIER, "octet_length(m.id)", CTX_PG_ID, "false", "false")
+        : CTX_SQLITE_COVERAGE CTX_WAKE(CTX_SQLITE_TIER, CTX_SQLITE_BYTES, CTX_SQLITE_ID, CTX_WAKE_OVERFLOW, CTX_ROW_OVERFLOW);
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scope);
     /* The shortest index line is 16 bytes including its newline. */
@@ -87,6 +98,7 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
     int index_only = 0, rc = RB_OK;
     rb_sb_puts(xml, "<wake>\n");
     while (rb_step(s) == SQLITE_ROW) {
+        if (rb_int(s, 7)) { rc = RB_ERR_ARG; break; }
         const char *id = rb_text(s, 0), *sc = rb_text(s, 1);
         int64_t rev = rb_int(s, 2), at = rb_int(s, 3), tier = rb_int(s, 4);
         rc = context_metadata(id, sc, rev, at);
@@ -118,19 +130,20 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
 
 /* Test invalid rows against the entire posting set before selecting the visible
    prefix. Expand sources only for invalid summaries, at the recorded revision. */
-#define CTX_BAD_BRIEF(bytes, source, id, rev) \
-    "WITH bad AS MATERIALIZED (SELECT m.position,m.sources,(" CTX_UNSAFE ") AS unsafe FROM memories m " \
-    "WHERE m.scope IN (?1,?2) AND m.status='live' AND (" CTX_INVALID(bytes) ")) " \
-    "SELECT bad.position,bad.unsafe,bad.sources IS NOT NULL,src.position FROM bad " \
+#define CTX_BAD_BRIEF(bytes, source, id, rev, overflow, extra) \
+    "WITH bad AS MATERIALIZED (SELECT m.position,m.sources,(" overflow ") AS unsafe,(" CTX_INVALID(bytes) ") AS invalid " \
+    "FROM memories m WHERE m.scope IN (?1,?2) AND m.status='live' AND (" CTX_INVALID(bytes) " OR " extra ")) " \
+    "SELECT bad.position,bad.unsafe,bad.sources IS NOT NULL,src.position,bad.invalid FROM bad " \
     "LEFT JOIN " source " ON true LEFT JOIN memories src ON src.id=" id " AND src.revision_number=" rev \
     " AND src.status='live' AND src.scope IN (?1,?2)"
 
 static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *matched, int full) {
     const char *sql = db->pg
         ? CTX_BAD_BRIEF("octet_length(m.id)", "jsonb_array_elements(bad.sources::jsonb) j",
-                        "j->>'memoryId'", "(j->>'revision')::bigint")
-        : CTX_BAD_BRIEF("length(CAST(m.id AS BLOB))", "json_each(bad.sources) j",
-                        "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')");
+                        "j->>'memoryId'", "(j->>'revision')::bigint", "false", "false")
+        : CTX_BAD_BRIEF(CTX_SQLITE_BYTES, "json_each(bad.sources) j",
+                        "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')",
+                        CTX_REV_OVERFLOW " OR " CTX_ROW_OVERFLOW, CTX_ROW_OVERFLOW);
     RbStmt *s = NULL;
     if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
     rb_bind_text(s, 1, scopes[0]); rb_bind_text(s, 2, scopes[ns-1]);
@@ -139,13 +152,15 @@ static int validate_brief(RbDb *db, char **scopes, size_t ns, const Positions *m
         int hit = matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 0))].used;
         int summary = rb_int(s, 2);
         int covers = !rb_is_null(s, 3) && matched->tab[pos_hash_idx(matched->tab, matched->cap, rb_int(s, 3))].used;
-        if (hit || covers) invalid = 1;
         /* The TS driver converts every summary on a short result. A bad
            match or a bad summary at the limit makes it read all live rows. */
-        if (hit || (full && summary)) fallback = 1;
+        if (rb_int(s, 4)) {
+            if (hit || covers) invalid = 1;
+            if (hit || (full && summary)) fallback = 1;
+        }
         if (rb_int(s, 1)) {
             unsafe = 1;
-            if (summary) { rb_finalize(s); return RB_ERR_ARG; }
+            if (!full && (hit || summary)) { rb_finalize(s); return RB_ERR_ARG; }
         }
     }
     rb_finalize(s);

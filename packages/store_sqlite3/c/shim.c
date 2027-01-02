@@ -1100,6 +1100,14 @@ static PosAcc *posting(Positions *p, RbStmt *s) {
     return p->ids.oom ? NULL : a;
 }
 
+/* SQLite converts each selected row before the renderer checks its metadata.
+   PostgreSQL reads bigint as text and converts it with Number(). */
+static int sqlite_range_error(RbDb *db, int64_t seq, const Hit *hit) {
+    const int64_t safe = 9007199254740991LL;
+    return !db->pg && (seq < -safe || seq > safe || hit->noted_at < -safe || hit->noted_at > safe ||
+                       hit->rev < -safe || hit->rev > safe || hit->at < -safe || hit->at > safe);
+}
+
 static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t n,
                        int64_t limit, Hit **out_hits, size_t *out_n) {
     if (!n) return RB_OK;
@@ -1108,7 +1116,7 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
     Hit *hits = calloc(wanted, sizeof(*hits));
     if (!hits) return RB_ERR_IO;
     RbStmt *s = NULL;
-    rb_prepare(db, "SELECT id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status "
+    rb_prepare(db, "SELECT id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status, seq "
                    "FROM memories WHERE position = ? AND status = 'live'", &s);
     size_t kept = 0;
     while (s && n && kept < wanted && !db->error) {
@@ -1130,6 +1138,10 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
         snprintf(h->scope, sizeof(h->scope), "%s", scope);
         h->pinned = rb_int(s, 2); h->noted_at = rb_int(s, 3);
         h->rev = rb_int(s, 4); h->at = rb_int(s, 5);
+        if (sqlite_range_error(db, rb_int(s, 9), h)) {
+            rb_finalize(s); free(hits);
+            return RB_ERR_ARG;
+        }
         rb_extract_trust(rb_text(s, 6), h->trust, sizeof(h->trust));
         snprintf(h->text, sizeof(h->text), "%s", rb_text(s, 7));
         snprintf(h->status, sizeof(h->status), "%s", rb_text(s, 8));
@@ -1141,12 +1153,8 @@ static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t 
 }
 
 static int context_metadata(const char *id, const char *scope, int64_t rev, int64_t at) {
-    /* The TS SQLite driver raises a RangeError before the renderer sees
-       integers it cannot represent. Invalid render metadata is a TypeError. */
-    const int64_t safe = 9007199254740991LL;
-    if (rev < -safe || rev > safe || at < -safe || at > safe) return RB_ERR_ARG;
     if (!id || !*id || strlen(id) > RB_MAX_ID_BYTES || !scope || !*scope || strlen(scope) > RB_MAX_SCOPE_BYTES ||
-        rev <= 0 || at < -RB_MAX_EPOCH_MS || at > RB_MAX_EPOCH_MS) return RB_ERR_INTERNAL;
+        rev <= 0 || rev > 9007199254740991LL || at < -RB_MAX_EPOCH_MS || at > RB_MAX_EPOCH_MS) return RB_ERR_INTERNAL;
     return RB_OK;
 }
 
@@ -2318,6 +2326,7 @@ int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
     }
 
     if (!got_exact) return rb_rank_posting_indexed(db, scopes, ns, query, limit, out_hits, out_n, out_empty_terms);
+    if (sqlite_range_error(db, exact.seq, &exact)) return RB_ERR_ARG;
     *out_hits = malloc(sizeof(Hit));
     if (!*out_hits) return RB_ERR_IO;
     **out_hits = exact;
