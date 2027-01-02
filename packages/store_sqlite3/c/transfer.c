@@ -1634,6 +1634,202 @@ static const McpTool tools[] = {
 #include "mcp_tools.h"
 };
 
+static RbDb *g_mcp_db = NULL;
+static char g_mcp_path[PATH_MAX] = {0};
+static sqlite3_stmt *g_mcp_dv_stmt = NULL;
+static int64_t g_mcp_data_version = -1;
+static dev_t g_mcp_dev = 0;
+static ino_t g_mcp_ino = 0;
+static int g_mcp_scrub_needed = 0;
+static int g_mcp_atexit_set = 0;
+static JVal *g_tool_schemas[sizeof(tools) / sizeof(tools[0])] = {0};
+
+static void mcp_discard_db(void) {
+    if (g_mcp_dv_stmt) {
+        sqlite3_finalize(g_mcp_dv_stmt);
+        g_mcp_dv_stmt = NULL;
+    }
+    if (g_mcp_db) {
+        rb_db_close(g_mcp_db);
+        g_mcp_db = NULL;
+    }
+    g_mcp_path[0] = '\0';
+    g_mcp_data_version = -1;
+    g_mcp_dev = 0;
+    g_mcp_ino = 0;
+    g_mcp_scrub_needed = 0;
+}
+
+void rb_sqlite_mcp_close(void) {
+    mcp_discard_db();
+    for (size_t i = 0; i < sizeof(g_tool_schemas) / sizeof(g_tool_schemas[0]); i++) {
+        if (g_tool_schemas[i]) {
+            j_free(g_tool_schemas[i]);
+            g_tool_schemas[i] = NULL;
+        }
+    }
+}
+
+static void mcp_atexit_cleanup(void) {
+    rb_sqlite_mcp_close();
+}
+
+static void mcp_init_dv(RbDb *db, const char *path) {
+    if (!db || db->pg || !db->local) return;
+    struct stat st;
+    if (lstat(path, &st) == 0) {
+        g_mcp_dev = st.st_dev;
+        g_mcp_ino = st.st_ino;
+    }
+    if (sqlite3_prepare_v2(db->local, "PRAGMA data_version", -1, &g_mcp_dv_stmt, NULL) == SQLITE_OK) {
+        if (sqlite3_step(g_mcp_dv_stmt) == SQLITE_ROW) {
+            g_mcp_data_version = sqlite3_column_int64(g_mcp_dv_stmt, 0);
+        }
+        sqlite3_reset(g_mcp_dv_stmt);
+    }
+}
+
+static int mcp_read_wal_scrub(sqlite3 *db, int64_t *out_red, int64_t *out_scr) {
+    *out_red = 0; *out_scr = 0;
+    sqlite3_stmt *s = NULL;
+    if (sqlite3_prepare_v2(db, "SELECT redacted, scrubbed FROM wal_scrub WHERE id = 1", -1, &s, NULL) != SQLITE_OK) {
+        return RB_ERR_SQLITE;
+    }
+    int st = sqlite3_step(s);
+    if (st == SQLITE_ROW) {
+        *out_red = sqlite3_column_int64(s, 0);
+        *out_scr = sqlite3_column_int64(s, 1);
+    }
+    sqlite3_finalize(s);
+    return st == SQLITE_ROW ? RB_OK : RB_ERR_SQLITE;
+}
+
+static int mcp_sync_external(RbDb *db, const char *store_path, const char **orule, const char **omsg, int *out_reopen) {
+    *out_reopen = 0;
+    if (!db || db->pg || !db->local) return RB_OK;
+    struct stat st;
+    if (lstat(store_path, &st) != 0) {
+        if (errno == ENOENT) {
+            mcp_discard_db();
+            *out_reopen = 1;
+            return RB_OK;
+        }
+        if (orule) *orule = "missing";
+        if (omsg) *omsg = "store file unavailable";
+        mcp_discard_db();
+        return RB_ERR_IO;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077) != 0) {
+        if (orule) *orule = !S_ISREG(st.st_mode) ? "type" : (st.st_uid != geteuid() ? "owner" : "mode");
+        if (omsg) *omsg = "store file security check failed";
+        mcp_discard_db();
+        return RB_ERR_SECURITY;
+    }
+    if (st.st_dev != g_mcp_dev || st.st_ino != g_mcp_ino) {
+        mcp_discard_db();
+        *out_reopen = 1;
+        return RB_OK;
+    }
+    if (!g_mcp_dv_stmt) {
+        mcp_init_dv(db, store_path);
+        return RB_OK;
+    }
+    int64_t cur_dv = g_mcp_data_version;
+    if (sqlite3_step(g_mcp_dv_stmt) == SQLITE_ROW) {
+        cur_dv = sqlite3_column_int64(g_mcp_dv_stmt, 0);
+    }
+    sqlite3_reset(g_mcp_dv_stmt);
+    if (cur_dv != g_mcp_data_version) {
+        g_mcp_data_version = cur_dv;
+        int src = rb_check_owner_only(store_path, 1, orule);
+        if (src != RB_OK) {
+            if (omsg) *omsg = "store file security check failed";
+            mcp_discard_db();
+            return src;
+        }
+        src = rb_current_schema(db->local);
+        if (src != RB_OK) {
+            if (omsg) *omsg = src == RB_ERR_SCHEMA_NEW ? "schema version newer than supported" : "schema check failed";
+            mcp_discard_db();
+            return src;
+        }
+        int64_t s_red = 0, s_scr = 0;
+        if (mcp_read_wal_scrub(db->local, &s_red, &s_scr) == RB_OK && s_red > s_scr) {
+            g_mcp_scrub_needed = 1;
+        }
+    }
+    if (g_mcp_scrub_needed) {
+        int64_t s_red = 0, s_scr = 0;
+        if (mcp_read_wal_scrub(db->local, &s_red, &s_scr) == RB_OK) {
+            if (s_red <= s_scr) {
+                g_mcp_scrub_needed = 0;
+            } else if (rb_run_wal_checkpoint_truncate(db->local) == RB_OK &&
+                       rb_acknowledge_scrub(db->local, s_red) == RB_OK &&
+                       rb_run_wal_checkpoint_truncate(db->local) == RB_OK) {
+                g_mcp_scrub_needed = 0;
+            }
+        }
+    }
+    return RB_OK;
+}
+
+int64_t rb_sqlite_mcp_open(const char *path, char *out, size_t cap) {
+    mcp_discard_db();
+    RbDb *db = NULL; const char *rule = NULL, *msg = NULL;
+    int rc = rb_db_open(path, 0, &db, &rule, &msg);
+    if (rc != RB_OK) return rb_write_cli_err(out, cap, rc, rb_rc_to_code(rc), rule,
+        rc == RB_ERR_NO_STORE ? "no store at the configured path: run relembra init" : msg);
+    g_mcp_db = db;
+    snprintf(g_mcp_path, sizeof(g_mcp_path), "%s", path);
+    mcp_init_dv(db, path);
+    if (!g_mcp_atexit_set) {
+        atexit(mcp_atexit_cleanup);
+        g_mcp_atexit_set = 1;
+    }
+    return RB_OK;
+}
+
+static int mcp_acquire_db(const char *store_path, RbDb **out_db, const char **orule, const char **omsg) {
+    *out_db = NULL;
+    if (g_mcp_db && g_mcp_db->error == 0 && strcmp(g_mcp_path, store_path) == 0) {
+        int reopen = 0;
+        int rc = mcp_sync_external(g_mcp_db, store_path, orule, omsg, &reopen);
+        if (rc != RB_OK) return rc;
+        if (!reopen) {
+            *out_db = g_mcp_db;
+            return RB_OK;
+        }
+    }
+    mcp_discard_db();
+    RbDb *db = NULL;
+    int rc = rb_db_open(store_path, 0, &db, orule, omsg);
+    if (rc != RB_OK) return rc;
+    g_mcp_db = db;
+    snprintf(g_mcp_path, sizeof(g_mcp_path), "%s", store_path);
+    mcp_init_dv(db, store_path);
+    if (!g_mcp_atexit_set) {
+        atexit(mcp_atexit_cleanup);
+        g_mcp_atexit_set = 1;
+    }
+    *out_db = db;
+    return RB_OK;
+}
+
+static void mcp_release_db(RbDb *db) {
+    if (!db) return;
+    rb_db_end_snapshot(db);
+    if (!db->pg && db->local && !sqlite3_get_autocommit(db->local)) {
+        rb_exec_sql(db->local, "ROLLBACK");
+    }
+    if (db != g_mcp_db) {
+        rb_db_close(db);
+        return;
+    }
+    if (db->error != 0 || (!db->pg && db->local && !sqlite3_get_autocommit(db->local))) {
+        mcp_discard_db();
+    }
+}
+
 static void mcp_catalog(SBuf *b, const char *version) {
     rb_sb_putc(b, '[');
     for (size_t i = 0; i < sizeof(tools)/sizeof(tools[0]); i++) {
@@ -1920,17 +2116,20 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
     JVal empty_obj = {.kind = J_OBJ};
     if (!args) args = &empty_obj;
     const McpTool *tool = NULL;
+    size_t tool_idx = 0;
     for (size_t i = 0; tname && i < sizeof(tools)/sizeof(tools[0]); i++)
-        if (!strcmp(tname, tools[i].name)) { tool = &tools[i]; break; }
+        if (!strcmp(tname, tools[i].name)) { tool = &tools[i]; tool_idx = i; break; }
     if (!tool) { mcp_emit_err(id, -32602, "Unknown tool", NULL); return RB_OK; }
-    JVal *schema = NULL;
-    if (rb_parse_strict_json(tool->input, &schema) || !j_get(schema, "properties") || !j_get(schema, "required")) {
-        j_free(schema);
-        mcp_emit_err(id, -32603, "Internal error", NULL); return RB_OK;
+    JVal *schema = g_tool_schemas[tool_idx];
+    if (!schema) {
+        if (rb_parse_strict_json(tool->input, &schema) || !j_get(schema, "properties") || !j_get(schema, "required")) {
+            j_free(schema);
+            mcp_emit_err(id, -32603, "Internal error", NULL); return RB_OK;
+        }
+        g_tool_schemas[tool_idx] = schema;
     }
     char problem[160] = {0};
     mcp_problem(schema, args, problem, sizeof(problem));
-    j_free(schema);
     if (problem[0]) {
         char reason[192];
         if (!strcmp(ver, "2025-11-25")) {
@@ -1969,21 +2168,21 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         if (pr) { char r[128]; snprintf(r, sizeof(r), "provenance (%s:%s)", pf, pr); mcp_emit_refusal(id, r, modern); return RB_OK; }
 
         RbDb *db = NULL; const char *orule = NULL, *omsg = NULL;
-        int rc = rb_db_open(store_path, 0, &db, &orule, &omsg);
+        int rc = mcp_acquire_db(store_path, &db, &orule, &omsg);
         if (rc != RB_OK) { rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), orule, omsg ? omsg : "open failed"); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
         if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
-            rb_db_close(db);
+            mcp_release_db(db);
             rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not begin store transaction");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
         char mid[37], amid[260]; rb_gen_uuid_v4(mid); int64_t now = rb_now_epoch_ms(), aat = now, aseq = 0; int rep = 0;
         rc = rb_db_note_in_tx(db, session_scope, tx, mid, oid, pid, &prov, tr, j_bool(args, "pin", 0), now, NULL, 0, amid, sizeof(amid), &aat, &aseq, &rep);
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-            rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
+            rb_db_exec(db, "ROLLBACK"); mcp_release_db(db);
             rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "note failed");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
-        rb_db_close(db);
+        mcp_release_db(db);
         SBuf st; rb_sb_init(&st); rb_sb_puts(&st, "{\"memoryId\":"); rb_sb_json_str(&st, amid); rb_sb_putc(&st, '}');
         mcp_emit_ok_text(id, st.data, st.data, modern, ver);
         rb_sb_free(&st);
@@ -2013,17 +2212,17 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         if (pr) { char r[128]; snprintf(r, sizeof(r), "provenance (%s:%s)", pf, pr); mcp_emit_refusal(id, r, modern); return RB_OK; }
 
         RbDb *db = NULL; const char *orule = NULL, *omsg = NULL;
-        int rc = rb_db_open(store_path, 0, &db, &orule, &omsg);
+        int rc = mcp_acquire_db(store_path, &db, &orule, &omsg);
         if (rc != RB_OK) { rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), orule, omsg ? omsg : "open failed"); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
         if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
-            rb_db_close(db);
+            mcp_release_db(db);
             rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not begin store transaction");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
         char nid[37], amid[260]; rb_gen_uuid_v4(nid); int64_t now = rb_now_epoch_ms(), aat = now, aseq = 0; int rep = 0;
         rc = rb_db_supersede_in_tx(db, session_scope, tid, nid, tx, oid, pid, &prov, tr, "agent", j_bool(args, "pin", 0), now, amid, sizeof(amid), &aat, &aseq, &rep);
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-            rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
+            rb_db_exec(db, "ROLLBACK"); mcp_release_db(db);
             int er = rc;
             int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
             const char *ec = (er == RB_ERR_SECURITY) ? "provenance" : rb_rc_to_code(er);
@@ -2031,7 +2230,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             rb_write_cli_err(err_buf, err_cap, wrc, ec, erl, "supersede failed");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
-        rb_db_close(db);
+        mcp_release_db(db);
         SBuf st; rb_sb_init(&st); rb_sb_puts(&st, "{\"memoryId\":"); rb_sb_json_str(&st, amid); rb_sb_putc(&st, '}');
         mcp_emit_ok_text(id, st.data, st.data, modern, ver);
         rb_sb_free(&st);
@@ -2043,16 +2242,16 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             mcp_emit_refusal(id, reason, modern); return RB_OK;
         }
         RbDb *db = NULL; const char *orule = NULL, *omsg = NULL;
-        int rc = rb_db_open(store_path, 0, &db, &orule, &omsg);
+        int rc = mcp_acquire_db(store_path, &db, &orule, &omsg);
         if (rc != RB_OK) { rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), orule, omsg ? omsg : "open failed"); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
         if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
-            rb_db_close(db);
+            mcp_release_db(db);
             rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not begin store transaction");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
         rc = rb_db_retract_in_tx(db, session_scope, mid, pid, "agent");
         if ((rc = rb_db_commit(db, rc)) != RB_OK) {
-            rb_db_exec(db, "ROLLBACK"); rb_db_close(db);
+            rb_db_exec(db, "ROLLBACK"); mcp_release_db(db);
             int er = rc;
             int wrc = (er == RB_ERR_SECURITY) ? RB_ERR_PROVENANCE : er;
             const char *ec = (er == RB_ERR_SECURITY) ? "provenance" : rb_rc_to_code(er);
@@ -2060,7 +2259,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             rb_write_cli_err(err_buf, err_cap, wrc, ec, erl, "retract failed");
             mcp_err_from_json(id, err_buf, modern); return RB_OK;
         }
-        rb_db_close(db);
+        mcp_release_db(db);
         SBuf st; rb_sb_init(&st); rb_sb_puts(&st, "{\"memoryId\":"); rb_sb_json_str(&st, mid); rb_sb_putc(&st, '}');
         mcp_emit_ok_text(id, st.data, st.data, modern, ver);
         rb_sb_free(&st);
@@ -2072,23 +2271,23 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         JVal *jlim = j_get(args, "limit");
         int64_t limit = (jlim && jlim->kind == J_NUM) ? jlim->num : 10;
         RbDb *db = NULL; const char *orule = NULL, *omsg = NULL;
-        int rc = rb_db_open(store_path, 0, &db, &orule, &omsg);
+        int rc = mcp_acquire_db(store_path, &db, &orule, &omsg);
         if (rc != RB_OK) { rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), orule, omsg ? omsg : "open failed"); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
         if (rb_db_snapshot(db)) {
-            rb_db_close(db);
+            mcp_release_db(db);
             mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}"); return RB_OK;
         }
         SBuf xml; rb_sb_init(&xml);
         IdList rendered = {0};
         if (is_find || is_brief) {
             const char *q = j_str(args, is_find ? "query" : "topic");
-            if (!q || rb_string_length(q, 1) > RB_MAX_QUERY_LEN) { rb_db_close(db); rb_sb_free(&xml); mcp_emit_refusal(id, "invalid-argument", modern); return RB_OK; }
+            if (!q || rb_string_length(q, 1) > RB_MAX_QUERY_LEN) { mcp_release_db(db); rb_sb_free(&xml); mcp_emit_refusal(id, "invalid-argument", modern); return RB_OK; }
             char *scopes[2]; size_t ns = 0;
             scopes[ns++] = (char *)session_scope;
             if (global_scope && global_scope[0] && strcmp(global_scope, session_scope) != 0) scopes[ns++] = (char *)global_scope;
             Hit *hits = NULL; size_t nh = 0; int empty_t = 0;
             if ((is_find ? rb_find_ranked : rb_rank_posting_indexed)(db, scopes, ns, q, is_find ? limit : 50, &hits, &nh, &empty_t) != RB_OK) {
-                free(hits); rb_db_close(db); rb_sb_free(&xml);
+                free(hits); mcp_release_db(db); rb_sb_free(&xml);
                 mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}"); return RB_OK;
             }
             const char *tag = is_find ? "find" : "brief";
@@ -2096,16 +2295,16 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             rb_sb_puts(&open_t, "<"); rb_sb_puts(&open_t, tag); rb_sb_puts(&open_t, ">\n");
             rb_sb_puts(&close_t, "</"); rb_sb_puts(&close_t, tag); rb_sb_puts(&close_t, ">");
             if (open_t.oom || close_t.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml);
+                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml);
                 mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
             }
             if (open_t.len + close_t.len > (size_t)budget) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml);
+                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml);
                 mcp_emit_refusal(id, "budget", modern); return RB_OK;
             }
             rb_sb_putn(&xml, open_t.data, open_t.len);
             if (xml.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
                 mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
             }
             for (size_t i = 0; i < nh; i++) {
@@ -2113,13 +2312,13 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
                 rb_append_xml_memory(&line_b, hits[i].id, hits[i].scope, hits[i].rev, hits[i].at, hits[i].trust, hits[i].text, NULL);
                 rb_sb_putc(&line_b, '\n');
                 if (line_b.oom) {
-                    rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                    rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
                     mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
                 }
                 if (xml.len + line_b.len + close_t.len <= (size_t)budget) {
                     rb_sb_putn(&xml, line_b.data, line_b.len);
                     if (xml.oom || rb_id_list_push(&rendered, hits[i].id) != RB_OK) {
-                        rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                        rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
                         mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
                     }
                 }
@@ -2130,7 +2329,7 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
                 ? "\n[emptyQueryTerms: query yielded no searchable terms; rephrase with concrete words]"
                 : "\n[emptyQueryTerms: topic yielded no searchable terms; rephrase with concrete words]");
             if (xml.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
                 mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
             }
             rb_sb_free(&open_t); rb_sb_free(&close_t);
@@ -2138,26 +2337,42 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
         } else {
             rc = rb_compose_wake_db(db, session_scope, (global_scope && global_scope[0]) ? global_scope : NULL,
                                     budget, carrier_id, "mcp", &xml, &rendered, err_buf, err_cap);
-            if (rc != RB_OK) { rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
+            if (rc != RB_OK) { mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered); mcp_err_from_json(id, err_buf, modern); return RB_OK; }
         }
-        /* H5: never release rendered XML unless exposure tracking commits */
+        /* H5: never release rendered XML unless exposure/tombstone checks pass against latest state */
         if ((is_find || is_brief) && rendered.len > 0 && carrier_id && carrier_id[0]) {
-            if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
-                rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
+            int esrc = rb_db_end_snapshot(db);
+            if (esrc != RB_OK) {
+                mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                rb_write_cli_err(err_buf, err_cap, esrc, rb_rc_to_code(esrc), NULL, "could not record exposure");
                 mcp_err_from_json(id, err_buf, modern); return RB_OK;
             }
-            int hit_red = 0;
-            int erc = rb_record_exposures_in_tx(db, carrier_id, "mcp", &rendered, rb_now_epoch_ms(), &hit_red);
-            if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
-                rb_db_exec(db, "ROLLBACK");
-                rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                if (hit_red) { mcp_emit_refusal(id, "redacted", modern); return RB_OK; }
-                rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
-                mcp_err_from_json(id, err_buf, modern); return RB_OK;
+            if (rb_needs_exposure_write(db, carrier_id, &rendered)) {
+                if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
+                    mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                    rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
+                    mcp_err_from_json(id, err_buf, modern); return RB_OK;
+                }
+                int hit_red = 0;
+                int erc = rb_record_exposures_in_tx(db, carrier_id, "mcp", &rendered, rb_now_epoch_ms(), &hit_red);
+                if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
+                    rb_db_exec(db, "ROLLBACK");
+                    mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                    if (hit_red) { mcp_emit_refusal(id, "redacted", modern); return RB_OK; }
+                    rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
+                    mcp_err_from_json(id, err_buf, modern); return RB_OK;
+                }
+            } else {
+                int trc = rb_has_tombstoned_id(db, &rendered);
+                if (trc != 0) {
+                    mcp_release_db(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                    if (trc > 0) { mcp_emit_refusal(id, "redacted", modern); return RB_OK; }
+                    rb_write_cli_err(err_buf, err_cap, trc, rb_rc_to_code(trc), NULL, "failed to verify exposure");
+                    mcp_err_from_json(id, err_buf, modern); return RB_OK;
+                }
             }
         }
-        rb_db_close(db);
+        mcp_release_db(db);
         mcp_emit_ok_text(id, xml.data ? xml.data : "", NULL, modern, ver);
         rb_sb_free(&xml); rb_id_list_free(&rendered);
     } else if (strncmp(tname, "handoff_", 8) == 0) {

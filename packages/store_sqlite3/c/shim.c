@@ -1056,7 +1056,7 @@ static const char *STOP_WORDS[] = {
     "foi", "ser", "sao", "tem", "ter", "pra", "pro", "pela", "pelo", "pelas", "pelos",
     "the", "an", "and", "or", "of", "to", "in", "on", "at", "for", "with", "without",
     "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these",
-    "those", "by", "from", "not", "yes", "do", "does", "did", NULL
+    "those", "by", "from", "not", "yes", "does", "did", NULL
 };
 
 int rb_is_stop_word(const char *tok) {
@@ -1249,7 +1249,7 @@ static size_t pos_hash_idx(PosAcc *tab, size_t cap, int64_t pos) {
 
 static int pos_tab_grow(PosAcc **tab, size_t *cap, size_t *count) {
     if ((*count + 1) * 2 <= *cap) return 1;
-    size_t ncap = (*cap == 0) ? 1024 : (*cap * 2);
+    size_t ncap = (*cap == 0) ? 64 : (*cap * 2);
     PosAcc *nt = calloc(ncap, sizeof(PosAcc));
     if (!nt) return 0;
     for (size_t i = 0; i < *cap; i++) {
@@ -1303,7 +1303,7 @@ int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
     rb_sb_puts(&sql_post, ph.data); rb_sb_puts(&sql_post, ") AND form = ? AND term = ?");
     RbStmt *ps = NULL;
     if (rb_prepare(db, sql_post.data, &ps) != SQLITE_OK) { rb_sb_free(&sql_post); rb_sb_free(&ph); return RB_ERR_SQLITE; }
-    PosAcc *tab = calloc(1024, sizeof(PosAcc)); size_t tcap = 1024, tcnt = 0;
+    PosAcc *tab = calloc(64, sizeof(PosAcc)); size_t tcap = 64, tcnt = 0;
     if (!tab) { rb_finalize(ps); rb_sb_free(&sql_post); rb_sb_free(&ph); return RB_ERR_IO; }
     double idf_e[RB_MAX_QUERY_TERMS] = {0}, idf_s[RB_MAX_QUERY_TERMS] = {0};
     for (size_t t = 0; t < nq; t++) {
@@ -2020,69 +2020,214 @@ void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int64_t 
     rb_sb_puts(out, "</memory>");
 }
 
+typedef struct {
+    int64_t seq;
+    int64_t pos;
+    uint32_t id_len;
+    uint8_t bucket;
+} WakeKey;
+
+typedef struct {
+    WakeKey key;
+    char *id;
+} WakeTie;
+
+static int cmp_wake_key(const void *a, const void *b) {
+    const WakeKey *ka = (const WakeKey *)a, *kb = (const WakeKey *)b;
+    if (ka->bucket != kb->bucket) return (ka->bucket < kb->bucket) ? -1 : 1;
+    if (ka->seq != kb->seq) return (ka->seq > kb->seq) ? -1 : 1;
+    if (ka->pos != kb->pos) return (ka->pos < kb->pos) ? -1 : 1;
+    return 0;
+}
+
+static int cmp_wake_tie(const void *a, const void *b) {
+    const WakeTie *ta = (const WakeTie *)a, *tb = (const WakeTie *)b;
+    return strcmp(ta->id, tb->id);
+}
+
 int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
                       SBuf *xml, IdList *out_ids, SBuf *pinned_json) {
     rb_sb_init(xml);
     if (pinned_json) { rb_sb_init(pinned_json); rb_sb_putc(pinned_json, '['); }
-    const size_t overhead = strlen("<wake>\n</wake>");
+    const size_t open_len = strlen("<wake>\n");
+    const size_t close_len = strlen("</wake>");
+    const size_t overhead = open_len + close_len;
     if (budget_bytes <= 0 || (size_t)budget_bytes < overhead) {
         if (pinned_json) rb_sb_putc(pinned_json, ']');
         return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
     }
-    rb_sb_puts(xml, "<wake>\n");
-    RbStmt *s = NULL; int in_pinned_prefix = 1, pinned_cnt = 0;
-    if (rb_prepare(db,
-            "SELECT id, scope, revision_number, revised_at, provenance, text, pinned "
-            "FROM memories WHERE scope = ? AND status = 'live' "
-            "ORDER BY CASE WHEN pinned AND provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 0 "
-            "              WHEN provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 1 ELSE 2 END ASC, "
-            "         seq DESC, id ASC", &s) != SQLITE_OK) {
-        return RB_ERR_SQLITE;
+    const size_t end = (size_t)budget_bytes - close_len;
+    const size_t index_frame = strlen("<index id=\"\"/>\n");
+    int local_tx = 0;
+    if (!db->pg && db->local && sqlite3_get_autocommit(db->local)) {
+        if (rb_exec_sql(db->local, "BEGIN DEFERRED") != SQLITE_OK) return RB_ERR_SQLITE;
+        local_tx = 1;
     }
+
+    int rc = RB_OK;
+    WakeKey *keys = NULL; size_t nkeys = 0, cap_keys = 0;
+    uint32_t min_id_len = UINT32_MAX;
+    RbStmt *s = NULL;
+    const char *key_sql = db->pg
+        ? "SELECT CASE WHEN strpos(provenance, '\"trust\":\"untrusted\"') > 0 THEN 2 WHEN pinned THEN 0 ELSE 1 END, "
+          "seq, position, length(id) FROM memories WHERE scope = ? AND status = 'live'"
+        : "SELECT CASE WHEN instr(provenance, '\"trust\":\"untrusted\"') > 0 THEN 2 WHEN pinned THEN 0 ELSE 1 END, "
+          "seq, position, length(id) FROM memories WHERE scope = ? AND status = 'live'";
+    if (rb_prepare(db, key_sql, &s) != SQLITE_OK) { rc = db->error ? db->error : RB_ERR_SQLITE; goto wake_done; }
     rb_bind_text(s, 1, scope);
     int wstep;
     while ((wstep = rb_step(s)) == SQLITE_ROW) {
-        const char *id = rb_text(s, 0);
-        const char *sc = rb_text(s, 1);
-        int64_t rev = rb_int(s, 2);
-        int64_t at = rb_int(s, 3);
-        const char *prov = rb_text(s, 4);
-        const char *txt = rb_text(s, 5);
-        int pinned = rb_int(s, 6);
-        char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
-        int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
-        SBuf line; rb_sb_init(&line);
-        rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
-        rb_sb_putc(&line, '\n');
-        if (line.oom) { rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-        if (xml->len + line.len + strlen("</wake>") <= (size_t)budget_bytes) {
-            rb_sb_putn(xml, line.data, line.len);
-            if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) {
-                rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO;
-            }
-            if (in_pinned_prefix && is_eff_pinned && pinned_json) {
-                if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
-                rb_sb_json_str(pinned_json, id); pinned_cnt++;
-                if (pinned_json->oom) { rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            } else in_pinned_prefix = 0;
-        } else {
-            in_pinned_prefix = 0;
-            SBuf idx; rb_sb_init(&idx);
-            rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
-            if (idx.oom) { rb_sb_free(&idx); rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            if (xml->len + idx.len + strlen("</wake>") <= (size_t)budget_bytes) {
-                rb_sb_putn(xml, idx.data, idx.len);
-                if (xml->oom) { rb_sb_free(&idx); rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            }
-            rb_sb_free(&idx);
+        if (nkeys == cap_keys) {
+            size_t ncap = cap_keys == 0 ? 64 : cap_keys * 2;
+            WakeKey *nk = realloc(keys, ncap * sizeof(WakeKey));
+            if (!nk) { rb_finalize(s); rc = RB_ERR_IO; goto wake_done; }
+            keys = nk; cap_keys = ncap;
         }
-        rb_sb_free(&line);
+        int64_t b = rb_int(s, 0);
+        int64_t raw_len = rb_int(s, 3);
+        uint32_t id_len = raw_len <= 0 ? 0u : (raw_len > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)raw_len);
+        keys[nkeys].bucket = (uint8_t)(b < 0 ? 0 : (b > 2 ? 2 : b));
+        keys[nkeys].seq = rb_int(s, 1);
+        keys[nkeys].pos = rb_int(s, 2);
+        keys[nkeys].id_len = id_len;
+        if (id_len < min_id_len) min_id_len = id_len;
+        nkeys++;
     }
     rb_finalize(s);
-    if (wstep != SQLITE_DONE) return RB_ERR_SQLITE;
-    rb_sb_puts(xml, "</wake>");
+    if (wstep != SQLITE_DONE) { rc = db->error ? db->error : RB_ERR_SQLITE; goto wake_done; }
+
+    if (nkeys > 1) {
+        qsort(keys, nkeys, sizeof(WakeKey), cmp_wake_key);
+        /* Tie-break rare equal-(bucket, seq) runs by id ASC to match ORDER BY id ASC strictly. */
+        size_t i = 0;
+        while (i < nkeys) {
+            size_t j = i + 1;
+            while (j < nkeys && keys[j].bucket == keys[i].bucket && keys[j].seq == keys[i].seq) j++;
+            if (j - i > 1) {
+                size_t run = j - i;
+                WakeTie *ties = calloc(run, sizeof(WakeTie));
+                RbStmt *ts = NULL;
+                if (!ties || rb_prepare(db, "SELECT id FROM memories WHERE position = ?", &ts) != SQLITE_OK) {
+                    free(ties); rc = db->error ? db->error : RB_ERR_IO; goto wake_done;
+                }
+                for (size_t k = 0; k < run; k++) {
+                    ties[k].key = keys[i + k];
+                    rb_reset(ts);
+                    rb_bind_int(ts, 1, ties[k].key.pos);
+                    int tr = rb_step(ts);
+                    if (tr == SQLITE_ROW) {
+                        const char *tid = rb_text(ts, 0);
+                        ties[k].id = strdup(tid ? tid : "");
+                    } else if (tr == SQLITE_DONE) {
+                        ties[k].id = strdup("");
+                    } else {
+                        rc = db->error ? db->error : RB_ERR_SQLITE;
+                    }
+                    if (!ties[k].id && rc == RB_OK) rc = RB_ERR_IO;
+                    if (rc != RB_OK) break;
+                }
+                rb_finalize(ts);
+                if (rc == RB_OK) {
+                    qsort(ties, run, sizeof(WakeTie), cmp_wake_tie);
+                    for (size_t k = 0; k < run; k++) keys[i + k] = ties[k].key;
+                }
+                for (size_t k = 0; k < run; k++) free(ties[k].id);
+                free(ties);
+                if (rc != RB_OK) goto wake_done;
+            }
+            i = j;
+        }
+    }
+
+    rb_sb_putn(xml, "<wake>\n", open_len);
+    if (xml->oom) { rc = RB_ERR_IO; goto wake_done; }
+
+    if (nkeys > 0) {
+        RbStmt *rs = NULL;
+        if (rb_prepare(db,
+                "SELECT id, scope, revision_number, revised_at, provenance, text, pinned "
+                "FROM memories WHERE position = ?", &rs) != SQLITE_OK) {
+            rc = db->error ? db->error : RB_ERR_SQLITE;
+            goto wake_done;
+        }
+        SBuf line; rb_sb_init(&line);
+        SBuf idx; rb_sb_init(&idx);
+        int in_pinned_prefix = 1, pinned_cnt = 0;
+        size_t min_len = (size_t)min_id_len;
+        for (size_t i = 0; i < nkeys; i++) {
+            if (min_len > end || index_frame > end - min_len || xml->len > end - index_frame - min_len) {
+                break;
+            }
+            size_t id_len = (size_t)keys[i].id_len;
+            if (id_len > end || index_frame > end - id_len || xml->len > end - index_frame - id_len) {
+                in_pinned_prefix = 0;
+                continue;
+            }
+            rb_reset(rs);
+            rb_bind_int(rs, 1, keys[i].pos);
+            int rstep = rb_step(rs);
+            if (rstep == SQLITE_DONE) continue;
+            if (rstep != SQLITE_ROW) { rc = db->error ? db->error : RB_ERR_SQLITE; break; }
+
+            const char *id = rb_text(rs, 0);
+            const char *sc = rb_text(rs, 1);
+            int64_t rev = rb_int(rs, 2);
+            int64_t at = rb_int(rs, 3);
+            const char *prov = rb_text(rs, 4);
+            const char *txt = rb_text(rs, 5);
+            int pinned = rb_int(rs, 6);
+            char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
+            int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
+
+            line.len = 0;
+            if (line.data) line.data[0] = '\0';
+            rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
+            rb_sb_putc(&line, '\n');
+            if (line.oom) { rc = RB_ERR_IO; break; }
+
+            if (xml->len + line.len <= end) {
+                rb_sb_putn(xml, line.data, line.len);
+                if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) { rc = RB_ERR_IO; break; }
+                if (in_pinned_prefix && is_eff_pinned && pinned_json) {
+                    if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
+                    rb_sb_json_str(pinned_json, id); pinned_cnt++;
+                    if (pinned_json->oom) { rc = RB_ERR_IO; break; }
+                } else in_pinned_prefix = 0;
+            } else {
+                in_pinned_prefix = 0;
+                idx.len = 0;
+                if (idx.data) idx.data[0] = '\0';
+                rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
+                if (idx.oom) { rc = RB_ERR_IO; break; }
+                if (xml->len + idx.len <= end) {
+                    rb_sb_putn(xml, idx.data, idx.len);
+                    if (xml->oom) { rc = RB_ERR_IO; break; }
+                }
+            }
+        }
+        rb_sb_free(&line);
+        rb_sb_free(&idx);
+        rb_finalize(rs);
+        if (rc != RB_OK) goto wake_done;
+    }
+
+    rb_sb_putn(xml, "</wake>", close_len);
     if (pinned_json) rb_sb_putc(pinned_json, ']');
-    return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
+    if (xml->oom || (pinned_json && pinned_json->oom)) rc = RB_ERR_IO;
+
+wake_done:
+    free(keys);
+    if (local_tx) {
+        if (rc == RB_OK) {
+            if (rb_exec_sql(db->local, "COMMIT") != SQLITE_OK) {
+                rb_exec_sql(db->local, "ROLLBACK");
+                rc = RB_ERR_SQLITE;
+            }
+        } else {
+            rb_exec_sql(db->local, "ROLLBACK");
+        }
+    }
+    return rc;
 }
 
 int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carrier_kind,
@@ -2108,7 +2253,7 @@ int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carr
     return RB_OK;
 }
 
-static int needs_exposure_write(RbDb *db, const char *carrier_id, const IdList *ids) {
+int rb_needs_exposure_write(RbDb *db, const char *carrier_id, const IdList *ids) {
     if (!carrier_id || !carrier_id[0] || !ids || ids->len == 0) return 0;
     RbStmt *s = NULL;
     if (rb_prepare(db, "SELECT 1 FROM exposures WHERE carrier_id = ? AND memory_id = ?", &s) != SQLITE_OK) return 1;
@@ -2121,6 +2266,24 @@ static int needs_exposure_write(RbDb *db, const char *carrier_id, const IdList *
     }
     rb_finalize(s);
     return need;
+}
+
+int rb_has_tombstoned_id(RbDb *db, const IdList *ids) {
+    if (!ids || ids->len == 0) return 0;
+    RbStmt *s = NULL;
+    if (rb_prepare(db, "SELECT 1 FROM tombstones WHERE id = ?", &s) != SQLITE_OK) {
+        return db->error ? db->error : RB_ERR_SQLITE;
+    }
+    int hit = 0;
+    for (size_t i = 0; i < ids->len; i++) {
+        rb_reset(s);
+        rb_bind_text(s, 1, ids->items[i]);
+        int st = rb_step(s);
+        if (st == SQLITE_ROW) { hit = 1; break; }
+        if (st != SQLITE_DONE) { hit = db->error ? db->error : RB_ERR_SQLITE; break; }
+    }
+    rb_finalize(s);
+    return hit;
 }
 
 int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_scope,
@@ -2180,19 +2343,33 @@ int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_s
         }
     }
 
-    if (carrier_id && carrier_id[0] && needs_exposure_write(db, carrier_id, out_ids)) {
-        int rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
-        if (rc != RB_OK) {
+    if (carrier_id && carrier_id[0] && out_ids && out_ids->len > 0) {
+        int esrc = rb_db_end_snapshot(db);
+        if (esrc != RB_OK) {
             rb_sb_free(out_text);
-            return (int)rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
+            return (int)rb_write_cli_err(err_buf, err_cap, esrc, rb_rc_to_code(esrc), NULL, "could not record exposure");
         }
-        int hit_red = 0;
-        int erc = rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red);
-        if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
-            rb_db_exec(db, "ROLLBACK");
-            rb_sb_free(out_text);
-            if (hit_red) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
-            return (int)rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
+        if (rb_needs_exposure_write(db, carrier_id, out_ids)) {
+            int rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
+            if (rc != RB_OK) {
+                rb_sb_free(out_text);
+                return (int)rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
+            }
+            int hit_red = 0;
+            int erc = rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red);
+            if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
+                rb_db_exec(db, "ROLLBACK");
+                rb_sb_free(out_text);
+                if (hit_red) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
+                return (int)rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
+            }
+        } else {
+            int trc = rb_has_tombstoned_id(db, out_ids);
+            if (trc != 0) {
+                rb_sb_free(out_text);
+                if (trc > 0) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
+                return (int)rb_write_cli_err(err_buf, err_cap, trc, rb_rc_to_code(trc), NULL, "failed to verify exposure");
+            }
         }
     }
     return RB_OK;
@@ -2304,15 +2481,6 @@ static void emit_plain_line(const char *s, size_t len) {
         if (s[len - 1] != '\n') rb_write_stdout_all("\n", 1);
     }
     fflush(stdout);
-}
-
-int64_t rb_sqlite_mcp_open(const char *path, char *out, size_t cap) {
-    RbDb *db = NULL; const char *rule = NULL, *msg = NULL;
-    int rc = rb_db_open(path, 0, &db, &rule, &msg);
-    if (rc != RB_OK) return rb_write_cli_err(out, cap, rc, rb_rc_to_code(rc), rule,
-        rc == RB_ERR_NO_STORE ? "no store at the configured path: run relembra init" : msg);
-    rb_db_close(db);
-    return RB_OK;
 }
 
 int64_t rb_sqlite_init_store(const char *path, char *out, size_t out_cap) {
@@ -3465,26 +3633,42 @@ int64_t rb_sqlite_cli_hook(const char *path, const char *cwd, const char *sessio
         if (rc != RB_OK) { rb_sb_free(&ctx); return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed"); }
         SBuf xml; IdList ids = {0};
         rc = rb_compose_wake_db(db, session, has_glo ? global : NULL, b, NULL, NULL, &xml, &ids, err_buf, err_cap);
-        if (rc == RB_OK && needs_exposure_write(db, "hook:session-start", &ids)) {
-            rb_db_close(db);
-            db = NULL;
-            if (rb_db_open(path, 0, &db, &r, &m) != RB_OK) {
-                rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", r, m ? m : "could not reopen store to record hook exposure");
-            }
-            if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
+        if (rc == RB_OK && ids.len > 0) {
+            int esrc = rb_db_end_snapshot(db);
+            if (esrc != RB_OK) {
                 rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record hook exposure");
+                return rb_write_cli_err(err_buf, err_cap, esrc, rb_rc_to_code(esrc), NULL, "could not record hook exposure");
             }
-            int hr = 0;
-            int erc = rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr);
-            if (hr || (erc = rb_db_commit(db, erc)) != RB_OK) {
-                rb_db_exec(db, "ROLLBACK");
-                rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : erc,
-                                        hr ? "redacted" : rb_rc_to_code(erc), NULL, "failed to commit hook exposure");
+            if (rb_needs_exposure_write(db, "hook:session-start", &ids)) {
+                rb_db_close(db);
+                db = NULL;
+                if (rb_db_open(path, 0, &db, &r, &m) != RB_OK) {
+                    rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                    return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", r, m ? m : "could not reopen store to record hook exposure");
+                }
+                if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
+                    rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                    return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record hook exposure");
+                }
+                int hr = 0;
+                int erc = rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr);
+                if (hr || (erc = rb_db_commit(db, erc)) != RB_OK) {
+                    rb_db_exec(db, "ROLLBACK");
+                    rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                    return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : erc,
+                                            hr ? "redacted" : rb_rc_to_code(erc), NULL, "failed to commit hook exposure");
+                }
+                rb_db_close(db);
+            } else {
+                int trc = rb_has_tombstoned_id(db, &ids);
+                rb_db_close(db);
+                if (trc != 0) {
+                    rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
+                    return rb_write_cli_err(err_buf, err_cap, trc > 0 ? RB_ERR_REDACTED : trc,
+                                            trc > 0 ? "redacted" : rb_rc_to_code(trc), NULL,
+                                            trc > 0 ? "memory redacted during hook" : "failed to verify hook exposure");
+                }
             }
-            rb_db_close(db);
         } else {
             rb_db_close(db);
         }

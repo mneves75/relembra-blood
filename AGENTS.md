@@ -9,3 +9,5 @@ For storage changes run both `python3 scripts/postgres-e2e.py` and
 `TS_ROOT=/path/to/relembra bun scripts/upstream.ts` with synthetic data.
 Keep the native protocol private to trusted hosts. Scope and bot identity belong
 to the launcher. See [the integration contract](docs/STORE.md).
+The website under `site/` is a separate Blood `0.0.29` workspace built with
+`site/build.sh`; leave the product workspace pinned to `0.0.25`.

@@ -685,9 +685,110 @@ sys.exit(rc)
   const m7ErrLines = m7BadBud.stderr.trim().split("\n").filter(Boolean);
   must(m7BadBud.status === 0 && m7BadBud.stdout === "" && m7ErrLines.length === 1,
     `M7 bad budget unexpected: status=${m7BadBud.status} out=${JSON.stringify(m7BadBud.stdout)} err=${JSON.stringify(m7BadBud.stderr)}`);
-  console.log("PASS 11/11: Round-2 regressions (H2, H3, M2, M6, M7)");
+  console.log("PASS 11/12: Round-2 regressions (H2, H3, M2, M6, M7)");
 
-  console.log(JSON.stringify({ ok: true, passed: 11, total: 11, liveMemories: tsCount }));
+  // ------------------------------------------------------------------
+  // 12. Persistent MCP connection reuse (external writes/redaction/WAL scrub/refusals) + wake parity
+  // ------------------------------------------------------------------
+  const pScope = "b3/persist";
+  const pStore = join(work, "persist-store");
+  const pEnv = cleanEnv({ RELEMBRA_HOME: pStore, RELEMBRA_SCOPE: pScope });
+  must(run(bloodBin, ["init"], { env: pEnv }).status === 0, "persist init failed");
+  const pScript = `
+    import { readFileSync, existsSync } from "node:fs";
+    import { join } from "node:path";
+    const [bloodBin, store] = process.argv.slice(1);
+    const proc = Bun.spawn([bloodBin, "mcp"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const reader = proc.stdout.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const nextLine = async () => {
+      for (;;) {
+        const nl = buf.indexOf("\\n");
+        if (nl >= 0) { const ln = buf.slice(0, nl); buf = buf.slice(nl + 1); return JSON.parse(ln); }
+        const { value, done } = await reader.read();
+        if (done) throw new Error("mcp stdout closed early");
+        buf += dec.decode(value, { stream: true });
+      }
+    };
+    const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+    const call = async (id, name, args) => {
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args, _meta: meta } }) + "\\n");
+      await proc.stdin.flush();
+      return await nextLine();
+    };
+    const cli = async (...args) => {
+      const p = Bun.spawn([bloodBin, ...args, "--json"], { stdout: "pipe", stderr: "pipe" });
+      const out = await new Response(p.stdout).text();
+      const code = await p.exited;
+      if (code !== 0) throw new Error("cli failed: " + args.join(" ") + " -> " + out);
+      return JSON.parse(out).data;
+    };
+    const n1 = await call(1, "note", { text: "Persistent base alpha_p1" });
+    if (!n1.result?.structuredContent?.memoryId) throw new Error("n1 failed");
+    const f1 = await call(2, "find", { query: "alpha_p1" });
+    if (!JSON.stringify(f1).includes("alpha_p1")) throw new Error("f1 failed");
+    const refused = await call(3, "note", { text: "Should fail", trust: "owner" });
+    if (!refused.error && !refused.result?.isError) throw new Error("owner trust not refused");
+    const ext = await cli("note", "External canary_p2_gone_888");
+    const extId = ext.memory.id;
+    const f2 = await call(4, "find", { query: "canary_p2_gone_888" });
+    if (!JSON.stringify(f2).includes(extId)) throw new Error("persistent MCP missed external note");
+    const f3 = await call(5, "find", { query: "canary_p2_gone_888" });
+    if (!JSON.stringify(f3).includes(extId)) throw new Error("repeat MCP find failed");
+    const w1 = await call(6, "wake", {});
+    if (!JSON.stringify(w1).includes("alpha_p1")) throw new Error("wake failed");
+    await cli("redact", extId);
+    const chk = await cli("check");
+    if (chk.walScrubPending) throw new Error("idle MCP blocked WAL scrub");
+    for (const sfx of ["", "-wal", "-shm"]) {
+      const fp = join(store, "relembra.db" + sfx);
+      if (!existsSync(fp)) continue;
+      if (readFileSync(fp).includes(Buffer.from("canary_p2_gone_888"))) throw new Error("canary leaked in " + fp);
+    }
+    const f4 = await call(7, "find", { query: "canary_p2_gone_888" });
+    if (JSON.stringify(f4).includes("canary_p2_gone_888")) throw new Error("persistent MCP served redacted memory");
+    const n2 = await call(8, "note", { text: "Survivor after redact beta_p3" });
+    if (!n2.result?.structuredContent?.memoryId) throw new Error("n2 failed after external redact");
+    proc.stdin.end();
+    const exit = await proc.exited;
+    if (exit !== 0) throw new Error("mcp exit " + exit);
+    console.log("ok");
+  `;
+  const pRun = run("bun", ["-e", pScript, bloodBin, pStore], { env: pEnv });
+  must(pRun.status === 0 && pRun.stdout.trim() === "ok", `persistent MCP test failed: ${pRun.stdout} ${pRun.stderr}`);
+
+  // Wake parity with pinned, normal, untrusted, XML-escaped IDs, UTF-8 IDs, duplicate seq, tight budgets
+  const wScope = "b3/wake";
+  const wTs = join(work, "wake-ts");
+  const wBl = join(work, "wake-bl");
+  const wTsEnv = cleanEnv({ RELEMBRA_HOME: wTs, RELEMBRA_SCOPE: wScope });
+  const wBlEnv = cleanEnv({ RELEMBRA_HOME: wBl, RELEMBRA_SCOPE: wScope });
+  must(run(tsBin, ["init"], { env: wTsEnv }).status === 0, "wake ts init failed");
+  // Insert id-pin-2 and id-norm-café first so position ASC disagrees with id ASC (exercises tie-breaker).
+  const seedRows = [
+    ["id-pin-2", 10, 1, "agent", "Pinned tie beta"],
+    ["id-pin-1", 10, 1, "agent", "Pinned alpha & <tag>"],
+    ["id-norm-café", 5, 0, "agent", "Normal UTF-8 id"],
+    ["id-norm-1", 5, 0, "agent", "Normal one"],
+    ["id-unt-1", 99, 1, "untrusted", "Untrusted pinned goes last"],
+    ["id-a&b", 7, 0, "agent", "Escaped id row"],
+  ] as const;
+  for (const [id, seq, pin, trust, text] of seedRows) {
+    const prov = JSON.stringify({ agent: "t", harness: "cli", model: "m", host: "h", trust, opId: `op-${id}` });
+    const sql = `INSERT INTO memories (id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status) VALUES ('${id}', '${wScope}', ${seq}, ${pin}, 1700000000000, 1, '${text}', 1700000000000, '${prov}', 'live');`;
+    must(run("sqlite3", [join(wTs, "relembra.db"), sql]).status === 0, `seed ${id} failed`);
+  }
+  must(run("cp", ["-R", wTs, wBl]).status === 0, "copy wake store failed");
+  for (const bud of [14, 15, 35, 80, 150, 260, 420, 700, 9500]) {
+    const tw = run(tsBin, ["wake", "--budget", String(bud), "--json"], { env: wTsEnv });
+    const bw = run(bloodBin, ["wake", "--budget", String(bud), "--json"], { env: wBlEnv });
+    must(tw.status === 0 && bw.status === 0, `wake bud=${bud} failed: ts=${tw.status} bl=${bw.status}`);
+    must(bw.stdout === tw.stdout, `wake parity mismatch at budget=${bud}:\nTS: ${tw.stdout}\nBL: ${bw.stdout}`);
+  }
+  console.log("PASS 12/12: persistent MCP reuse + WAL scrub + wake tie-break/UTF-8/XML parity");
+
+  console.log(JSON.stringify({ ok: true, passed: 12, total: 12, liveMemories: tsCount }));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

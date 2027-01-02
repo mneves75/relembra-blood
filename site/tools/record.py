@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 BINARY = Path(sys.argv[1]).resolve()
 OUT = Path(sys.argv[2]).resolve()
-PUBLISHED = "5ea6097a35fa0f5f47da2b9d564dc147c2cb35bab6b115e8fe113284fa98e1cc"
+PUBLISHED = "6b833256e563d6f69738d4a688f9c146e488681e27fd7d4400bb9e187c16369b"
 
 MEMORIES = {
     "pt": [
@@ -265,7 +265,7 @@ def engines(root):
 
 
 if __name__ == "__main__":
-    assert hashlib.sha256(BINARY.read_bytes()).hexdigest() == PUBLISHED, "this is not the published v0.5.0 macOS binary"
+    assert hashlib.sha256(BINARY.read_bytes()).hexdigest() == PUBLISHED, "this is not the published v0.5.1 macOS binary"
     OUT.mkdir(parents=True, exist_ok=True)
     # A short path: PostgreSQL limits the length of a socket's name.
     with tempfile.TemporaryDirectory(prefix="rbsite-", dir="/tmp") as folder:

@@ -27,3 +27,16 @@
 - The 11 standalone PostgreSQL groups passed again on 18.7. The shared suite
   passed on PostgreSQL 17.11 and SQLite with the reviewed macOS executable.
   See `tests.json` for the artifact identities and verification commands.
+
+# v0.5.1 performance and parity release
+
+- Restored accidentally staged `site/` deletions in the primary checkout (`main` `7a69563`).
+- Kept 100% parity with TypeScript `1.0.0-beta.23` (left `-ns` -> `-m` stemmer and credential guard rules unchanged).
+- Reused a persistent `RbDb` handle in the MCP stdio server with cached tool input schemas, SQLite `PRAGMA data_version` / inode / mode / schema / `wal_scrub` sync, explicit `rb_db_end_snapshot` between PostgreSQL calls, and read-before-write exposure check with tombstone verification (`rb_has_tombstoned_id`).
+- Switched `rb_build_wake_xml` to a two-pass key-first query with portable `length(id)`, atomic SQLite `BEGIN DEFERRED` snapshot, and strict `id ASC` tie-breaking on equal `(bucket, seq)` runs; reduced initial `PosAcc` hash table from 1024 to 64 slots; removed duplicate `"do"` stop-word in `packages/core/lib.blood` and `packages/store_sqlite3/c/shim.c`.
+- Added persistent MCP reuse, WAL-scrub, external write/redaction, and `wake` tie-break/UTF-8/XML parity tests in `scripts/b3-dropin-e2e.ts` (12/12) and `scripts/postgres-e2e.py` (12/12).
+- Verified `blood check`, `blood test` (7/7), `mcp-contract`, `audit-parity`, `diff-conformance`, `b0-cross-runtime-check`, `handoff-bot-e2e`, `cli-parity`, `test/blood.test.ts` (137/137 SQLite + PostgreSQL), `eval-candidate` (40/40 PASS), and `site/tools/parity.mjs` against Rust bench (2543 notes, 28973 index rows, 800 searches, 240 wake-ups, 600 MCP reads).
+- In `test/cli`: 271 passed, 0 behavioral failures; 6 assertions matched only the hardcoded `"0.5.0"` constant in the read-only reference repo (`test/cli/support.ts:41`), and `test/cli/mcp-sdk.test.ts` lacked optional `@modelcontextprotocol/client` in that checkout.
+- Re-recorded `site/data/*` and ran 3-way interleaved `bench.mjs` (`60` cold / `300` warm, load 7.83–8.71): `wake-20000` dropped 27.16 → 9.982 ms (tied with Rust 9.906 ms, 2.08× faster than TS 20.776 ms); `mcp-note-1000` 1.577 → 0.245 ms and `mcp-note-20000` 1.720 → 0.406 ms (now faster than TS 0.282 / 0.471 ms); `mcp-find-1000` 0.441 → 0.185 ms and `mcp-find-20000` 0.557 → 0.302 ms.
+- Added macOS/Linux download + SHA-256 verification + install steps to `README.md`, bumped versions across code/docs/site to `0.5.1`.
+- Cross-compiled `bin/relembra-linux-x64` (`ac0cb1a0...`), confirming only `libm.so.6`, `libsqlite3.so.0`, and `libc.so.6` (`DT_NEEDED`), max `GLIBC_2.38`, no eager `libpq`.

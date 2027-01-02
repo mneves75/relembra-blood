@@ -1,6 +1,6 @@
 namespace relembra_cli
 
-priv const CLI_VERSION: str = "0.5.0"
+priv const CLI_VERSION: str = "0.5.1"
 
 priv struct ScopeInfo {
     ok: bool
@@ -974,6 +974,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 return
             }
             run_mcp_stdio(sc)?
+            store_sqlite3.mcp_close()
             return
         }
 

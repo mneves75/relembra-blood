@@ -1,4 +1,4 @@
-/// The exhibits against what the released v0.5.0 binary answered (see tools/record.py).
+/// The exhibits against what the released v0.5.1 binary answered (see tools/record.py).
 namespace site
 
 fn check_lang(name: str, l: SearchLang) needs { std.test.Asserts } {

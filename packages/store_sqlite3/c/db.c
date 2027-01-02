@@ -60,6 +60,13 @@ int rb_db_snapshot(RbDb *db) {
     return RB_OK;
 }
 
+int rb_db_end_snapshot(RbDb *db) {
+    if (!db || !db->reading) return RB_OK;
+    int rc = rb_pg_exec(db, "ROLLBACK");
+    db->reading = 0;
+    return rc ? (db->error ? db->error : RB_ERR_SQLITE) : RB_OK;
+}
+
 int rb_db_commit(RbDb *db, int rc) {
     if (db->error) return db->error;
     if (rc != RB_OK) return rc;

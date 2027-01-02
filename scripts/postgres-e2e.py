@@ -137,6 +137,38 @@ def exercise(root):
         assert "Caderno azul" in hook_out
         print("PASS native MCP writes and reads, exposure records, generated host configuration")
 
+        # Persistent MCP session must see external CLI writes/redactions immediately and recover from refusals.
+        proc = subprocess.Popen([BINARY, "mcp"], cwd=root, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        try:
+            def live_mcp(req_id, name, args):
+                meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientCapabilities": {}}
+                frame = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                                    "params": {"name": name, "arguments": args, "_meta": meta}})
+                proc.stdin.write(frame + "\n")
+                proc.stdin.flush()
+                return json.loads(proc.stdout.readline())
+
+            assert "Caderno azul" in json.dumps(live_mcp(1, "find", {"query": "azul"}))
+            ref = live_mcp(2, "note", {"text": "blocked", "trust": "owner"})
+            assert "error" in ref or ref.get("result", {}).get("isError")
+            ext = cli("note", "Lanterna verde pg_live_99")
+            ext_id = ext["memory"]["id"]
+            seen_ext = live_mcp(3, "find", {"query": "pg_live_99"})
+            assert ext_id in json.dumps(seen_ext), seen_ext
+            # Repeat find on the already-exposed memory stays healthy and sees subsequent redaction.
+            assert ext_id in json.dumps(live_mcp(4, "find", {"query": "pg_live_99"}))
+            cli("redact", ext_id)
+            after_red = live_mcp(5, "find", {"query": "pg_live_99"})
+            assert ext_id not in json.dumps(after_red) and "Lanterna" not in json.dumps(after_red), after_red
+            after_ok = live_mcp(6, "note", {"text": "Ainda ativo pg_after_red"})
+            assert after_ok["result"]["structuredContent"]["memoryId"]
+        finally:
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0, proc.stderr.read()
+        print("PASS persistent MCP sees external PostgreSQL writes/redactions and recovers from refusals")
+
         quote_text = "D'água ?1 $2 frescor"
         qid = cli("note", quote_text)["memory"]["id"]
         assert cli("zoom", qid)["memory"]["revision"]["text"] == quote_text

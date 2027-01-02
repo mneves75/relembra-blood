@@ -23,6 +23,7 @@ int rb_db_open(const char *path, int init, RbDb **out, const char **rule, const 
 int rb_db_read(const char *path, int timeout, RbDb **out, int *fallback, int diagnostic);
 int rb_db_close(RbDb *db);
 int rb_db_snapshot(RbDb *db);
+int rb_db_end_snapshot(RbDb *db);
 int rb_db_commit(RbDb *db, int rc);
 int rb_db_begin(RbDb *db, int timeout);
 int rb_db_exec(RbDb *db, const char *sql);

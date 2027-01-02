@@ -2,11 +2,37 @@
 
 Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI with native storage for SQLite schema 6 and PostgreSQL schema 4.
 
+Site and interactive exhibits: [mneves75.github.io/relembra-blood](https://mneves75.github.io/relembra-blood/).
+
+## Install
+
+Prebuilt binaries for `v0.5.1` are published on GitHub Releases. Verify the SHA-256 checksum before running:
+
+```sh
+# macOS (Apple Silicon)
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-darwin-arm64
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing
+mkdir -p ~/.local/bin
+install -m 755 relembra-darwin-arm64 ~/.local/bin/relembra
+
+# Linux (x86-64, glibc 2.38+ and system libsqlite3)
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/relembra-linux-x64
+curl -fLO https://github.com/mneves75/relembra-blood/releases/download/v0.5.1/SHA256SUMS
+sha256sum -c SHA256SUMS --ignore-missing
+mkdir -p ~/.local/bin
+install -m 755 relembra-linux-x64 ~/.local/bin/relembra
+
+# Initialize inside a Git repository (prints hook and MCP snippets without editing host configs)
+relembra init
+relembra mcp-config
+```
+
 ## Use from Node or Bun
 
 The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23)
 exposes `relembra/blood` in 1.0.0-beta.23. Supply an absolute path to the verified
-0.5.0 executable. The package does not install or locate a binary for you.
+0.5.1 executable. The package does not install or locate a binary for you.
 
 ```ts
 import { createRelembra } from "relembra";
