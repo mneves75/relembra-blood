@@ -261,6 +261,8 @@ int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
                       SBuf *xml, IdList *out_ids, SBuf *pinned_json);
 int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carrier_kind,
                               const IdList *ids, int64_t now_ms, int *out_hit_redacted);
+int rb_ensure_exposures(RbDb **handle, const char *carrier_id, const char *kind, const IdList *ids,
+                        const char *reopen_path);
 int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_scope,
                        int64_t budget_bytes, const char *carrier_id, const char *carrier_kind,
                        SBuf *out_text, IdList *out_ids, char *err_buf, size_t err_cap);

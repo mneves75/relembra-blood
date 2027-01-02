@@ -239,6 +239,11 @@ static int inspect_schema(RbDb *db, int *version, int locked) {
     return RB_OK;
 }
 
+int rb_pg_reusable(RbDb *db) {
+    int version = 0;
+    return inspect_schema(db, &version, 0) == RB_OK && version == PG_STORE_VERSION;
+}
+
 /* Expand only the validated identifier in our fixed DDL. Values always go
    through PQexecParams, never through this path. */
 static int ddl(RbDb *db, const char *sql) {

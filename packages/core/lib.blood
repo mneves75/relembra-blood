@@ -345,7 +345,7 @@ pub fn is_stop_word(tok: str) -> bool {
         "foi" | "ser" | "sao" | "tem" | "ter" | "pra" | "pro" | "pela" | "pelo" | "pelas" | "pelos" => true,
         "the" | "an" | "and" | "or" | "of" | "to" | "in" | "on" | "at" | "for" | "with" | "without" => true,
         "is" | "are" | "was" | "were" | "be" | "been" | "it" | "its" | "this" | "that" | "these" => true,
-        "those" | "by" | "from" | "not" | "yes" | "do" | "does" | "did" => true,
+        "those" | "by" | "from" | "not" | "yes" | "does" | "did" => true,
         _ => false,
     }
 }

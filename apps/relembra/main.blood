@@ -974,6 +974,7 @@ pub fn main() needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.
                 return
             }
             run_mcp_stdio(sc)?
+            store_sqlite3.mcp_close()
             return
         }
 

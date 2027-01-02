@@ -60,6 +60,13 @@ int rb_db_snapshot(RbDb *db) {
     return RB_OK;
 }
 
+int rb_db_end_snapshot(RbDb *db) {
+    if (!db || !db->reading) return RB_OK;
+    int rc = rb_pg_exec(db, "ROLLBACK");
+    db->reading = 0;
+    return rc ? (db->error ? db->error : RB_ERR_SQLITE) : RB_OK;
+}
+
 int rb_db_commit(RbDb *db, int rc) {
     if (db->error) return db->error;
     if (rc != RB_OK) return rc;
@@ -69,10 +76,8 @@ int rb_db_commit(RbDb *db, int rc) {
 
 int rb_db_begin(RbDb *db, int timeout) {
     /* A reader recording an exposure must see redactions after its snapshot. */
-    if (db->reading) {
-        if (rb_pg_exec(db, "ROLLBACK")) return db->error;
-        db->reading = 0;
-    }
+    int rc = rb_db_end_snapshot(db);
+    if (rc != RB_OK) return rc;
     if (db->error) return db->error;
     return db->pg ? rb_pg_begin(db) : rb_begin_immediate_retry(db->local, timeout);
 }

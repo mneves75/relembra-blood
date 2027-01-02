@@ -916,7 +916,7 @@ static const char *STOP_WORDS[] = {
     "foi", "ser", "sao", "tem", "ter", "pra", "pro", "pela", "pelo", "pelas", "pelos",
     "the", "an", "and", "or", "of", "to", "in", "on", "at", "for", "with", "without",
     "is", "are", "was", "were", "be", "been", "it", "its", "this", "that", "these",
-    "those", "by", "from", "not", "yes", "do", "does", "did", NULL
+    "those", "by", "from", "not", "yes", "does", "did", NULL
 };
 
 static int rb_is_stop_word(const char *tok) {
@@ -1072,7 +1072,7 @@ static PosAcc *posting(Positions *p, RbStmt *s) {
     size_t i = p->cap ? pos_hash_idx(p->tab, p->cap, pos) : 0;
     if (p->cap && p->tab[i].used) return p->tab + i;
     if (p->count >= p->cap / 2) {
-        size_t cap = p->cap ? p->cap * 2 : 256;
+        size_t cap = p->cap ? p->cap * 2 : 64;
         PosAcc *tab = calloc(cap, sizeof(*tab));
         if (!tab) return NULL;
         for (size_t j = 0; j < p->cap; j++) {
@@ -1892,19 +1892,55 @@ int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carr
     return RB_OK;
 }
 
-static int needs_exposure_write(RbDb *db, const char *carrier_id, const IdList *ids) {
-    if (!carrier_id || !carrier_id[0] || !ids || ids->len == 0) return 0;
-    RbStmt *s = NULL;
-    if (rb_prepare(db, "SELECT 1 FROM exposures WHERE carrier_id = ? AND memory_id = ?", &s) != SQLITE_OK) return 1;
-    int need = 0;
+/* Check all visible ids together, after releasing the render snapshot. A
+   repeated read needs no writer lock. A first exposure rechecks tombstones
+   in the same transaction that records the carrier. */
+int rb_ensure_exposures(RbDb **handle, const char *carrier_id, const char *kind, const IdList *ids,
+                        const char *reopen_path) {
+    if (!carrier_id || !*carrier_id || !ids || !ids->len) return RB_OK;
+    RbDb *db = *handle;
+    int rc = rb_db_end_snapshot(db);
+    if (rc) return rc;
+    SBuf list; rb_sb_init(&list);
+    rb_sb_putc(&list, '[');
     for (size_t i = 0; i < ids->len; i++) {
-        rb_reset(s);
-        rb_bind_text(s, 1, carrier_id);
-        rb_bind_text(s, 2, ids->items[i]);
-        if (rb_step(s) != SQLITE_ROW) { need = 1; break; }
+        if (i) rb_sb_putc(&list, ',');
+        rb_sb_json_str(&list, ids->items[i]);
     }
+    rb_sb_putc(&list, ']');
+    if (list.oom) { rb_sb_free(&list); return RB_ERR_IO; }
+    RbStmt *s = NULL;
+    const char *sql = db->pg
+        ? "SELECT count(t.id),count(e.memory_id) FROM jsonb_array_elements_text(?1::jsonb) j "
+          "LEFT JOIN tombstones t ON t.id=j.value LEFT JOIN exposures e ON e.memory_id=j.value AND e.carrier_id=?2"
+        : "SELECT count(t.id),count(e.memory_id) FROM json_each(?1) j "
+          "LEFT JOIN tombstones t ON t.id=j.value LEFT JOIN exposures e ON e.memory_id=j.value AND e.carrier_id=?2";
+    if (rb_prepare(db, sql, &s) != SQLITE_OK) { rb_sb_free(&list); return RB_ERR_SQLITE; }
+    rb_bind_text(s, 1, list.data); rb_bind_text(s, 2, carrier_id);
+    rb_sb_free(&list);
+    int row = rb_step(s) == SQLITE_ROW;
+    int redacted = row && rb_int(s, 0) > 0;
+    int seen = row && rb_int(s, 1) == (int64_t)ids->len;
     rb_finalize(s);
-    return need;
+    if (!row || db->error) return db->error ? db->error : RB_ERR_SQLITE;
+    if (redacted) return RB_ERR_REDACTED;
+    if (seen) return RB_OK;
+
+    if (reopen_path && db->local && sqlite3_db_readonly(db->local, "main")) {
+        /* Release the observation handle before changing journal mode. */
+        const char *rule = NULL, *msg = NULL;
+        rb_db_close(db);
+        rc = rb_db_open(reopen_path, 0, handle, &rule, &msg);
+        if (rc != RB_OK) return rc;
+        db = *handle;
+    }
+    rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
+    if (rc == RB_OK) {
+        rc = rb_record_exposures_in_tx(db, carrier_id, kind, ids, rb_now_epoch_ms(), &redacted);
+        rc = rb_db_commit(db, redacted ? RB_ERR_REDACTED : rc);
+        if (rc != RB_OK) rb_db_exec(db, "ROLLBACK");
+    }
+    return rc;
 }
 
 int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_scope,
@@ -1964,20 +2000,11 @@ int rb_compose_wake_db(RbDb *db, const char *session_scope, const char *global_s
         }
     }
 
-    if (carrier_id && carrier_id[0] && needs_exposure_write(db, carrier_id, out_ids)) {
-        int rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS);
-        if (rc != RB_OK) {
-            rb_sb_free(out_text);
-            return (int)rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record exposure");
-        }
-        int hit_red = 0;
-        int erc = rb_record_exposures_in_tx(db, carrier_id, carrier_kind, out_ids, rb_now_epoch_ms(), &hit_red);
-        if (hit_red || (erc = rb_db_commit(db, erc)) != RB_OK) {
-            rb_db_exec(db, "ROLLBACK");
-            rb_sb_free(out_text);
-            if (hit_red) return (int)rb_write_cli_err(err_buf, err_cap, RB_ERR_REDACTED, "redacted", NULL, "memory redacted during wake");
-            return (int)rb_write_cli_err(err_buf, err_cap, erc, rb_rc_to_code(erc), NULL, "failed to record exposure");
-        }
+    int exposure = rb_ensure_exposures(&db, carrier_id, carrier_kind, out_ids, NULL);
+    if (exposure != RB_OK) {
+        rb_sb_free(out_text);
+        return (int)rb_write_cli_err(err_buf, err_cap, exposure, rb_rc_to_code(exposure), NULL,
+                                     exposure == RB_ERR_REDACTED ? "memory redacted during wake" : "failed to record exposure");
     }
     return RB_OK;
 }
@@ -2088,15 +2115,6 @@ static void emit_plain_line(const char *s, size_t len) {
         if (s[len - 1] != '\n') rb_write_stdout_all("\n", 1);
     }
     fflush(stdout);
-}
-
-int64_t rb_sqlite_mcp_open(const char *path, char *out, size_t cap) {
-    RbDb *db = NULL; const char *rule = NULL, *msg = NULL;
-    int rc = rb_db_open(path, 0, &db, &rule, &msg);
-    if (rc != RB_OK) return rb_write_cli_err(out, cap, rc, rb_rc_to_code(rc), rule,
-        rc == RB_ERR_NO_STORE ? "no store at the configured path: run relembra init" : msg);
-    rb_db_close(db);
-    return RB_OK;
 }
 
 int64_t rb_sqlite_init_store(const char *path, char *out, size_t out_cap) {
@@ -3252,29 +3270,11 @@ int64_t rb_sqlite_cli_hook(const char *path, const char *cwd, const char *sessio
         if (rc != RB_OK) { rb_sb_free(&ctx); return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed"); }
         SBuf xml; IdList ids = {0};
         rc = rb_compose_wake_db(db, session, has_glo ? global : NULL, b, NULL, NULL, &xml, &ids, err_buf, err_cap);
-        if (rc == RB_OK && needs_exposure_write(db, "hook:session-start", &ids)) {
-            rb_db_close(db);
-            db = NULL;
-            if (rb_db_open(path, 0, &db, &r, &m) != RB_OK) {
-                rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", r, m ? m : "could not reopen store to record hook exposure");
-            }
-            if ((rc = rb_db_begin(db, RB_BUSY_TIMEOUT_MS)) != RB_OK) {
-                rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record hook exposure");
-            }
-            int hr = 0;
-            int erc = rb_record_exposures_in_tx(db, "hook:session-start", "hook", &ids, rb_now_epoch_ms(), &hr);
-            if (hr || (erc = rb_db_commit(db, erc)) != RB_OK) {
-                rb_db_exec(db, "ROLLBACK");
-                rb_db_close(db); rb_id_list_free(&ids); rb_sb_free(&xml); rb_sb_free(&ctx);
-                return rb_write_cli_err(err_buf, err_cap, hr ? RB_ERR_REDACTED : erc,
-                                        hr ? "redacted" : rb_rc_to_code(erc), NULL, "failed to commit hook exposure");
-            }
-            rb_db_close(db);
-        } else {
-            rb_db_close(db);
+        if (rc == RB_OK) {
+            rc = rb_ensure_exposures(&db, "hook:session-start", "hook", &ids, path);
+            if (rc != RB_OK) rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "could not record hook exposure");
         }
+        rb_db_close(db);
         rb_id_list_free(&ids);
         if (rc != RB_OK) { rb_sb_free(&xml); rb_sb_free(&ctx); return rc; }
         rb_sb_putn(&ctx, xml.data, xml.len);
