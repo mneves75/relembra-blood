@@ -9,9 +9,10 @@
   context budgets, erasure ordering and MCP responses with TypeScript
   1.0.0-beta.23. Validate summary metadata even when a brief is full.
 - Preserve the error reported by MCP `brief` and `find`. Invalid render
-  metadata produces an internal error. SQLite integers outside JavaScript's
-  safe range produce a tool refusal when the driver reads them. Check
-  selected rows even when the budget cannot fit an empty frame.
+  metadata produces an internal error. Check SQLite integer conversions for
+  exact IDs, tombstones, index reads and wake candidates, even when the
+  budget cannot fit an empty frame. Skip stem lookups when every document
+  already contains the exact term.
 - Keep an MCP connection between calls, revalidate schema and access, release
   snapshots promptly and check existing exposures in one read.
 - Bound wake candidates using trusted rows, preserving ties, older pins,

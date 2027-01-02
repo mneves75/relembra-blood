@@ -182,9 +182,9 @@ Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression
 ## Performance and data compatibility
 
 On the same 20,000-note SQLite store, a search matching every note took
-16.945 ms at the median in 0.6.0, down from 32.032 ms in 0.5.1. Peak resident
-memory fell from 95.093 to 26.034 MB. Median `wake` time fell from 17.109 to
-13.597 ms. Checking summary metadata added 3.773 ms to the selective brief.
+31.761 ms at the median in 0.6.0, down from 91.215 ms in 0.5.1. Peak resident
+memory fell from 95.158 to 26.116 MB. Median `wake` time fell from 30.841 to
+26.188 ms. Checking summary metadata added 6.832 ms to the selective brief.
 See the [measurements and reproduction steps](docs/PERFORMANCE.md).
 
 The native indexer and guard now share Unicode 17 tables. New and revised
@@ -237,7 +237,9 @@ The context comparison checks complete MCP replies, including failures. If
 SQLite returns an integer outside the JavaScript safe range, the tool refuses
 the request with `invalid-argument`. If rendering finds invalid revision
 metadata, the JSON-RPC response carries error `-32603` with code `internal`.
-Both cases leave the session available for subsequent requests.
+Both cases leave the session available for subsequent requests. An exact ID
+lookup checks stored integers before filtering the row by scope and status.
+It does not read the search index when a visible, live note matches.
 
 The upstream runner checks the executable's own version, the reference help URL
 and the native storage profile. It then exercises the same durable Store cases

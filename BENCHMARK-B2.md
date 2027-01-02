@@ -2,8 +2,8 @@
 
 | Mode | Runtime | Runs | Min (ms) | Median (ms) | p95 (ms) | Max (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Warm `find harbor` | `relembra-blood` (posting index) | 100 | 0.086 | 0.088 | 0.097 | 0.117 |
-| Cold `find harbor` | `relembra-blood` (release) | 25 | 3.6 | 3.93 | 4.5 | 4.82 |
-| Cold `find harbor` | `relembra` (Bun AOT) | 25 | 13.91 | 14.81 | 15.76 | 23.6 |
+| Warm `find harbor` | `relembra-blood` (posting index) | 100 | 0.155 | 0.183 | 0.335 | 0.539 |
+| Cold `find harbor` | `relembra-blood` (release) | 25 | 7.64 | 8.69 | 9.55 | 9.56 |
+| Cold `find harbor` | `relembra` (Bun AOT) | 25 | 24.99 | 27.08 | 31.28 | 31.43 |
 
-Target warm `find` p95 <= 50 ms: **PASS** (0.097 ms).
+Target warm `find` p95 <= 50 ms: **PASS** (0.335 ms).

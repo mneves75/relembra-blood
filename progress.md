@@ -51,10 +51,10 @@
   Rechecked the same fixture after replacing the tokenizer, preserving
   term lengths and using round-trip scores.
 - Measured 0.5.1 and 0.6.0 against the same 20,000 notes. Dense find used
-  26.034 MB at peak, down from 95.093 MB. Median wake fell from 17.109 to
-  13.597 ms. The macOS executable grew by 82,752 bytes. With a 1,024-byte
-  budget, selective briefs took 3.773 ms longer and dense briefs took
-  10.866 ms less at the median.
+  26.116 MB at peak, down from 95.158 MB. Median wake fell from 30.841 to
+  26.188 ms. The macOS executable grew by 82,800 bytes. With a 1,024-byte
+  budget, selective briefs took 6.832 ms longer and dense briefs took
+  25.733 ms less at the median.
 - Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
   passed 282 cases on macOS. Linux passed all 283 CLI cases with Git 2.98.
   Blood also passed all 137 shared Store cases. Only the
@@ -72,6 +72,10 @@
   budget now gives the same error as TypeScript for all 16 replies. An
   untrusted recent window now triggers a full read unless older trusted pins
   suffice. Both cases failed on the previous binary.
+- Compared synthetic SQLite stores before damage, with unsafe integers and
+  after repair. Exact IDs, tombstones and positions differed on 6 of 35
+  replies. Index fields and pins differed on 29 of 84. A weak match changed
+  2 of 16 replies. All three comparisons matched after the fixes.
 - Rechecked both Linux storage backends, the published Node and Bun package
   and the bilingual site. See [verification evidence](tests.json) and
   [measurement and upgrade notes](docs/PERFORMANCE.md).

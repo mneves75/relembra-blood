@@ -64,6 +64,12 @@ SQLite data. The native tokenizer uses generated Unicode 17 tables. Schema
 versions and the JSONL format are unchanged. Existing indexes remain intact
 on open. See [performance and upgrade notes](PERFORMANCE.md).
 
+An SQLite exact-ID lookup reads the memory or its tombstone before checking
+visibility. A conversion failure can therefore refuse the request, even for
+a superseded note. Only a live note in the requested scopes can be returned.
+Indexed lookups and wake also check the positions they read. The driver can
+reject an integer outside the JavaScript safe range before XML rendering.
+
 ## Verification
 
 Run `bun scripts/upstream.ts` with `TS_ROOT` set to the reference checkout. The
