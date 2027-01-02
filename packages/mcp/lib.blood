@@ -16,7 +16,7 @@ pub fn new_catalog() -> mcp.Catalog fails { mcp.Error } {
 }
 
 pub fn new_session() -> mcp.Session fails { mcp.Error } {
-    let cfg = mcp.Session.Config.new("relembra", "0.5.0")
+    let cfg = mcp.Session.Config.new("relembra", "0.6.0")
     let catalog = new_catalog()?
     mcp.Session.new(cfg, catalog)?
 }

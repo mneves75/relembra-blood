@@ -1,0 +1,179 @@
+#ifndef RB_CONTEXT_H
+#define RB_CONTEXT_H
+
+/* A summary covers a source only at the recorded revision and at least the
+   source's trust. Compute this set once, using the unique memory id index. */
+#define CTX_SQLITE_TIER(row) "CASE json_extract(" row ".provenance,'$.trust') WHEN 'owner' THEN 2 WHEN 'agent' THEN 1 ELSE 0 END"
+#define CTX_PG_TIER(row) "CASE " row ".provenance::jsonb->>'trust' WHEN 'owner' THEN 2 WHEN 'agent' THEN 1 ELSE 0 END"
+#define CTX_COVERAGE(tier, sources, id, rev) \
+    "WITH covered AS (SELECT src.id FROM memories sm CROSS JOIN " sources \
+    " CROSS JOIN memories src WHERE src.id=" id " AND src.revision_number=" rev \
+    " AND sm.scope=?1 AND sm.status='live' AND sm.sources IS NOT NULL AND src.scope=?1 " \
+    "AND " tier("sm") ">=" tier("src") "), " \
+    "live AS (SELECT m.*," tier("m") " AS tier FROM memories m WHERE m.scope=?1 AND m.status='live') "
+#define CTX_SQLITE_COVERAGE CTX_COVERAGE(CTX_SQLITE_TIER, "json_each(sm.sources) j", \
+    "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')")
+#define CTX_PG_COVERAGE CTX_COVERAGE(CTX_PG_TIER, "jsonb_array_elements(sm.sources::jsonb) j", \
+    "j->>'memoryId'", "(j->>'revision')::bigint")
+#define CTX_PENDING \
+    "SELECT m.id,m.scope,m.seq,m.pinned,m.noted_at,m.revision_number,m.text,m.revised_at," \
+    "m.provenance,m.status,m.superseded_by,m.sources,m.origin FROM live m " \
+    "WHERE NOT m.pinned AND m.sources IS NULL AND m.id NOT IN (SELECT id FROM covered) " \
+    "ORDER BY m.seq,m.id DESC LIMIT ?2"
+
+static int prepare_pending(RbDb *db, RbStmt **stmt) {
+    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_PENDING : CTX_SQLITE_COVERAGE CTX_PENDING;
+    return rb_prepare(db, sql, stmt);
+}
+
+/* Trusted pins, uncovered notes, uncovered summaries by trust, then covered
+   memories. Untrusted rows repeat these groups last, with no pin priority.
+   Put invalid metadata first so even a tight budget cannot hide it. */
+#define CTX_WAKE(id_bytes) \
+    "SELECT m.id,m.scope,m.revision_number,m.revised_at,m.tier,m.text,m.pinned FROM live m " \
+    "ORDER BY CASE WHEN " id_bytes " NOT BETWEEN 1 AND 128 OR m.revision_number NOT BETWEEN 1 AND 9007199254740991 " \
+    "OR m.revised_at NOT BETWEEN -8640000000000000 AND 8640000000000000 THEN -1 ELSE " \
+    "CASE WHEN m.tier=0 THEN 4 ELSE 0 END + CASE WHEN m.pinned AND m.tier>0 THEN 0 " \
+    "WHEN m.id IN (SELECT id FROM covered) THEN 4 WHEN m.sources IS NULL THEN 1 WHEN m.tier=2 THEN 2 ELSE 3 END END," \
+    "m.seq DESC,m.id ASC LIMIT ?2"
+
+static int context_metadata(const char *id, const char *scope, int64_t rev, int64_t at) {
+    return id && *id && strlen(id) <= 128 && scope && *scope && strlen(scope) <= RB_MAX_SCOPE_BYTES &&
+           rev > 0 && rev <= 9007199254740991LL && at >= -RB_MAX_EPOCH_MS && at <= RB_MAX_EPOCH_MS;
+}
+
+static const char *context_tier(int64_t tier) {
+    return tier == 2 ? "owner" : tier == 1 ? "agent" : "untrusted";
+}
+
+/* Only a whole, visible memory carries an exposure. Write directly into the
+   frame, restoring its prior end on overflow. */
+static int context_append(SBuf *xml, size_t end, IdList *ids, const char *id, const char *scope,
+                          int64_t rev, int64_t at, const char *trust, const char *text) {
+    size_t start = xml->len;
+    rb_append_xml_memory(xml, id, scope, rev, at, trust, text, NULL);
+    rb_sb_putc(xml, '\n');
+    if (xml->oom) return RB_ERR_IO;
+    if (xml->len <= end) return ids ? rb_id_list_push(ids, id) : RB_OK;
+    xml->data[xml->len = start] = '\0';
+    return RB_ERR_BUDGET;
+}
+
+int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
+                      SBuf *xml, IdList *out_ids, SBuf *pinned_json) {
+    rb_sb_init(xml);
+    if (pinned_json) { rb_sb_init(pinned_json); rb_sb_putc(pinned_json, '['); }
+    const int64_t frame = sizeof("<wake>\n</wake>") - 1;
+    if (budget_bytes < frame) {
+        if (pinned_json) rb_sb_putc(pinned_json, ']');
+        return pinned_json && pinned_json->oom ? RB_ERR_IO : RB_OK;
+    }
+    RbStmt *s = NULL;
+    const char *sql = db->pg ? CTX_PG_COVERAGE CTX_WAKE("octet_length(m.id)")
+                             : CTX_SQLITE_COVERAGE CTX_WAKE("length(CAST(m.id AS BLOB))");
+    if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
+    rb_bind_text(s, 1, scope);
+    /* The shortest index line is 16 bytes including its newline. */
+    rb_bind_int(s, 2, (budget_bytes - frame) / 16 + 1);
+    size_t end = (size_t)budget_bytes - strlen("</wake>");
+    int index_only = 0, rc = RB_OK;
+    rb_sb_puts(xml, "<wake>\n");
+    while (rb_step(s) == SQLITE_ROW) {
+        const char *id = rb_text(s, 0), *sc = rb_text(s, 1);
+        int64_t rev = rb_int(s, 2), at = rb_int(s, 3), tier = rb_int(s, 4);
+        if (!context_metadata(id, sc, rev, at)) { rc = RB_ERR_INTEGRITY; break; }
+        if (!index_only) {
+            rc = context_append(xml, end, out_ids, id, sc, rev, at, context_tier(tier), rb_text(s, 5));
+            if (rc == RB_OK) {
+                if (pinned_json && tier && rb_int(s, 6)) {
+                    if (pinned_json->len > 1) rb_sb_putc(pinned_json, ',');
+                    rb_sb_json_str(pinned_json, id);
+                }
+                continue;
+            }
+            if (rc != RB_ERR_BUDGET) break;
+            index_only = 1;
+            rc = RB_OK;
+        }
+        size_t start = xml->len;
+        rb_sb_puts(xml, "<index id=\""); rb_sb_xml_esc(xml, id); rb_sb_puts(xml, "\"/>\n");
+        if (xml->oom) { rc = RB_ERR_IO; break; }
+        if (xml->len > end) { xml->data[xml->len = start] = '\0'; break; }
+    }
+    rb_finalize(s);
+    rb_sb_puts(xml, "</wake>");
+    if (pinned_json) rb_sb_putc(pinned_json, ']');
+    if (xml->oom || (pinned_json && pinned_json->oom)) return RB_ERR_IO;
+    return db->error ? db->error : rc;
+}
+
+/* A brief also includes unranked summaries that mention a ranked revision.
+   Bind one JSON list to stay below both engines' statement parameter limits. */
+#define CTX_SUMMARIES(tier, source, id, rev) \
+    " SELECT m.id,m.scope,m.revision_number,m.revised_at," tier("m") " AS tier,m.text " \
+    "FROM memories m WHERE m.scope IN (?1,?2) AND m.status='live' AND m.sources IS NOT NULL " \
+    "AND m.id NOT IN (SELECT id FROM ranked) AND EXISTS (SELECT 1 FROM " source \
+    " JOIN ranked r ON r.id=" id " AND r.rev=" rev ") " \
+    "ORDER BY CASE WHEN " tier("m") "=0 THEN 1 ELSE 0 END,m.seq DESC,m.id ASC"
+
+static int brief_summaries(RbDb *db, char **scopes, size_t ns, Hit *hits, size_t n,
+                           SBuf *xml, size_t end, IdList *ids) {
+    const char *sql = db->pg ?
+        "WITH ranked(id,rev) AS (SELECT j->>0,(j->>1)::bigint FROM jsonb_array_elements(?3::jsonb) j)"
+        CTX_SUMMARIES(CTX_PG_TIER, "jsonb_array_elements(m.sources::jsonb) j", "j->>'memoryId'", "(j->>'revision')::bigint")
+      : "WITH ranked(id,rev) AS MATERIALIZED (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?3))"
+        CTX_SUMMARIES(CTX_SQLITE_TIER, "json_each(m.sources) j", "json_extract(j.value,'$.memoryId')", "json_extract(j.value,'$.revision')");
+    RbStmt *s = NULL;
+    if (rb_prepare(db, sql, &s) != SQLITE_OK) return RB_ERR_SQLITE;
+    SBuf ranked; rb_sb_init(&ranked);
+    rb_sb_putc(&ranked, '[');
+    for (size_t i = 0; i < n; i++) {
+        if (i) rb_sb_putc(&ranked, ',');
+        rb_sb_putc(&ranked, '['); rb_sb_json_str(&ranked, hits[i].id);
+        rb_sb_putc(&ranked, ','); rb_sb_i64(&ranked, hits[i].rev); rb_sb_putc(&ranked, ']');
+    }
+    rb_sb_putc(&ranked, ']');
+    if (ranked.oom) { rb_finalize(s); rb_sb_free(&ranked); return RB_ERR_IO; }
+    rb_bind_text(s, 1, scopes[0]); rb_bind_text(s, 2, scopes[ns-1]); rb_bind_text(s, 3, ranked.data);
+    rb_sb_free(&ranked);
+    int rc = RB_OK;
+    while (rb_step(s) == SQLITE_ROW) {
+        const char *id = rb_text(s, 0), *scope = rb_text(s, 1);
+        int64_t rev = rb_int(s, 2), at = rb_int(s, 3);
+        if (!context_metadata(id, scope, rev, at)) { rc = RB_ERR_INTEGRITY; break; }
+        if (rc == RB_OK) rc = context_append(xml, end, ids, id, scope, rev, at, context_tier(rb_int(s, 4)), rb_text(s, 5));
+        if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
+    }
+    rb_finalize(s);
+    if (db->error) return db->error;
+    return rc == RB_ERR_BUDGET ? RB_OK : rc;
+}
+
+int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, int is_find,
+                        int64_t limit, int64_t budget, SBuf *xml, IdList *ids, int *empty) {
+    const char *open = is_find ? "<find>\n" : "<brief>\n";
+    const char *close = is_find ? "</find>" : "</brief>";
+    int64_t frame = (int64_t)(strlen(open) + strlen(close));
+    if (budget < frame) return RB_ERR_BUDGET;
+    /* 87 bytes is the minimum full memory line including its newline. */
+    if (!is_find) limit = (budget - frame) / 87 + 1;
+    Hit *hits = NULL; size_t n = 0;
+    int rc = (is_find ? rb_find_ranked : rb_rank_posting_indexed)(db, scopes, ns, query, limit, &hits, &n, empty);
+    if (rc != RB_OK) { free(hits); return rc; }
+    size_t end = (size_t)budget - strlen(close);
+    rb_sb_puts(xml, open);
+    for (size_t i = 0; i < n; i++) {
+        const Hit *h = &hits[i];
+        if (!context_metadata(h->id, h->scope, h->rev, h->at)) { rc = RB_ERR_INTEGRITY; break; }
+        if (rc == RB_OK) rc = context_append(xml, end, ids, h->id, h->scope, h->rev, h->at, h->trust, h->text);
+        if (rc != RB_OK && rc != RB_ERR_BUDGET) break;
+    }
+    if (rc == RB_OK && !is_find && n && n < (size_t)limit)
+        rc = brief_summaries(db, scopes, ns, hits, n, xml, end, ids);
+    free(hits);
+    rb_sb_puts(xml, close);
+    if (xml->oom) return RB_ERR_IO;
+    return rc == RB_ERR_BUDGET ? RB_OK : rc;
+}
+
+#endif

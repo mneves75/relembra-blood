@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,13 +6,13 @@ import { join, resolve } from "node:path";
 
 const tsRoot = resolve(process.env.TS_ROOT ?? resolve(import.meta.dir, "../../relembra"));
 const { findGuardViolation } = await import(resolve(tsRoot, "src/guard.ts"));
-const { rank } = await import(resolve(tsRoot, "src/ranking.ts"));
+const { documentTerms } = await import(resolve(tsRoot, "src/ranking.ts"));
 const { createRelembra } = await import(resolve(tsRoot, "src/relembra.ts"));
-const { renderMemory } = await import(resolve(tsRoot, "src/render.ts"));
+import { Database } from "bun:sqlite";
 const { openSqliteStore } = await import(resolve(tsRoot, "src/sqlite/index.ts"));
 
 const root = resolve(import.meta.dirname, "..");
-const bloodBin = join(root, "bin", "relembra");
+const bloodBin = process.env.RELEMBRA_BINARY ?? join(root, "bin", "relembra");
 const tsBin = process.env.TS_BIN ?? resolve(tsRoot, "bin/relembra");
 if (!existsSync(tsBin)) throw Error("Set TS_BIN to the reference TypeScript CLI");
 const version = spawnSync(tsBin, ["--version"], { encoding: "utf8" });
@@ -37,6 +38,11 @@ try {
     `${pwKey}=supersecret123`,
     `${pwKey}=\${DB_PASSWORD}`,
     "Configurações de produção atualizadas",
+    "team 👨‍👩‍👧‍👦 1️⃣ ❤️",
+    "field\tseparator",
+    "password=alphabetical",
+    ghToken.slice(0, 10) + "\u0301" + ghToken.slice(10),
+    "visible\u034fhidden",
     "x".repeat(281),
   ];
   let guardChecks = 0;
@@ -62,18 +68,46 @@ try {
     "Deploy uses immutable release digests with SHA-256",
     "Never disable foreign_keys or secure_delete in SQLite",
     "O cache guarda resultados por cinco minutos em memória",
+    'Check <tag> & "q" 東京 ΣΟΣ Straße ١ कक्षा 한글 👨‍👩‍👧‍👦 1️⃣ ❤️',
+    "Café cafe\u0301 ﬁle ＦＩＬＥ １２３ 𐐀𐐁 ǅungla Øresund",
+    "x".repeat(160) + "y",
+    "articles article articles the and",
   ];
-  for (const text of corpus) {
-    const res = spawnSync(tsBin, ["note", text, "--json"], { env, encoding: "utf8" });
-    if (res.status !== 0) throw new Error(`ts note failed: ${res.stdout} ${res.stderr}`);
+  let firstId = "";
+  for (const [i, text] of corpus.entries()) {
+    const writer = i < 5 ? tsBin : bloodBin;
+    const res = spawnSync(writer, ["note", text, "--json"], { env, encoding: "utf8" });
+    if (res.status !== 0) throw new Error(`note failed: ${res.stdout} ${res.stderr}`);
+    const id = JSON.parse(res.stdout).data.memory.id;
+    if (!i) firstId = id;
+    const db = new Database(join(dir, "relembra.db"), { readwrite: true, create: false });
+    try {
+      const terms = documentTerms(text);
+      const rows = db.query("SELECT form, term, count_all, count_kept FROM term_postings JOIN term_docs USING(position, scope) WHERE memory_id = ?").values(id);
+      const expected = [terms.exact, terms.stems].flatMap((counts, form) =>
+        [...counts].map(([term, count]) => [form, term, count.all, count.kept]));
+      assert.deepEqual(rows.sort(), expected.sort(), `indexed terms for corpus row ${i}`);
+    } finally {
+      db.close();
+    }
   }
 
   const queries = [
+    "\u3000" + firstId + "\u00a0",
     "configuracoes producao",
     "politicas retencao",
     "immutable digests",
     "sqlite secure_delete",
     "cache memoria",
+    "tag",
+    "東京 ΣΟΣ Straße",
+    "١ कक्षा 한글",
+    "café file 123 𐐨𐐩 Dzungla Øresund",
+    "x".repeat(160) + "z",
+    "x".repeat(160) + "y",
+    "article articles article",
+    "the and",
+    "missingterm",
     "???",
   ];
   let queryChecks = 0;
@@ -87,17 +121,17 @@ try {
     }
     const tsJson = JSON.parse(tsOut.stdout);
     const bloodJson = JSON.parse(bloodOut.stdout);
-    const tsHits = (tsJson.data.results ?? []) as { memory: Parameters<typeof renderMemory>[0] }[];
-    const tsRendered = tsPlain.stdout.trimEnd().split("\nnotice:")[0]!.replace(/^notice:.*$/, "");
-    const bloodText = bloodPlain.stdout.trimEnd().split("\nnotice:")[0]!.replace(/^notice:.*$/, "");
-    if (tsRendered !== bloodText) {
-      throw new Error(`rendering mismatch for query ${JSON.stringify(q)}:\nTS:\n${tsRendered}\nBLOOD:\n${bloodText}`);
-    }
-    const bHits = (bloodJson.data.results ?? []) as { memory: { id: string } }[];
-    if (JSON.stringify(tsHits.map((h) => h.memory.id)) !== JSON.stringify(bHits.map((h) => h.memory.id))) {
-      throw new Error(`hit id order mismatch for ${q}`);
-    }
+    assert.deepEqual(bloodJson, tsJson, `complete find response for ${q}`);
+    assert.equal(bloodPlain.stdout, tsPlain.stdout, `rendered find response for ${q}`);
     queryChecks++;
+  }
+
+  for (const size of [128, 129]) {
+    const args = ["zoom", "z".repeat(size), "--json"];
+    const ts = spawnSync(tsBin, args, { env, encoding: "utf8" });
+    const native = spawnSync(bloodBin, args, { env, encoding: "utf8" });
+    assert.equal(native.status, ts.status);
+    assert.deepEqual(JSON.parse(native.stdout), JSON.parse(ts.stdout));
   }
 
   // 3. Verify wake byte-parity on same Schema 6 store
@@ -519,24 +553,6 @@ sys.exit(rc)
     if (spawnSync(tsBin, ["init"], { env: tEnv }).status !== 0) throw new Error(`ts init ${label} failed`);
     const imp = spawnSync(tsBin, ["import", fPath, "--json"], { env: tEnv, encoding: "utf8" });
     if (imp.status !== 0) throw new Error(`H-R1 TS import ${label} failed: ${imp.stdout} ${imp.stderr}`);
-  }
-
-  const fakeMem = {
-    id: "m1",
-    scope: "s",
-    seq: 1,
-    pinned: false,
-    notedAt: 1700000000000,
-    status: "live" as const,
-    revision: {
-      number: 1,
-      text: "Check <tag> & \"q\"",
-      at: 1700000000000,
-      provenance: { agent: "a", harness: "h", model: "m", host: "h", trust: "agent" as const, opId: "o1" },
-    },
-  };
-  if (rank("tag", [fakeMem]).length !== 1 || !renderMemory(fakeMem).includes("&lt;tag&gt;")) {
-    throw new Error("ts reference helper sanity check failed");
   }
 
   console.log(

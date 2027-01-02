@@ -2086,55 +2086,17 @@ static int64_t mcp_handle_msg(JVal *msg, const char *store_path, const char *cwd
             char *scopes[2]; size_t ns = 0;
             scopes[ns++] = (char *)session_scope;
             if (global_scope && global_scope[0] && strcmp(global_scope, session_scope) != 0) scopes[ns++] = (char *)global_scope;
-            Hit *hits = NULL; size_t nh = 0; int empty_t = 0;
-            if ((is_find ? rb_find_ranked : rb_rank_posting_indexed)(db, scopes, ns, q, is_find ? limit : 50, &hits, &nh, &empty_t) != RB_OK) {
-                free(hits); rb_db_close(db); rb_sb_free(&xml);
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}"); return RB_OK;
-            }
-            const char *tag = is_find ? "find" : "brief";
-            SBuf open_t, close_t; rb_sb_init(&open_t); rb_sb_init(&close_t);
-            rb_sb_puts(&open_t, "<"); rb_sb_puts(&open_t, tag); rb_sb_puts(&open_t, ">\n");
-            rb_sb_puts(&close_t, "</"); rb_sb_puts(&close_t, tag); rb_sb_puts(&close_t, ">");
-            if (open_t.oom || close_t.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml);
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
-            }
-            if (open_t.len + close_t.len > (size_t)budget) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml);
-                mcp_emit_refusal(id, "budget", modern); return RB_OK;
-            }
-            rb_sb_putn(&xml, open_t.data, open_t.len);
-            if (xml.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
-            }
-            for (size_t i = 0; i < nh; i++) {
-                SBuf line_b; rb_sb_init(&line_b);
-                rb_append_xml_memory(&line_b, hits[i].id, hits[i].scope, hits[i].rev, hits[i].at, hits[i].trust, hits[i].text, NULL);
-                rb_sb_putc(&line_b, '\n');
-                if (line_b.oom) {
-                    rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                    mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
-                }
-                if (xml.len + line_b.len + close_t.len <= (size_t)budget) {
-                    rb_sb_putn(&xml, line_b.data, line_b.len);
-                    if (xml.oom || rb_id_list_push(&rendered, hits[i].id) != RB_OK) {
-                        rb_sb_free(&line_b); rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                        mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
-                    }
-                }
-                rb_sb_free(&line_b);
-            }
-            rb_sb_putn(&xml, close_t.data, close_t.len);
-            if (empty_t) rb_sb_puts(&xml, is_find
+            int empty_t = 0;
+            rc = rb_build_ranked_xml(db, scopes, ns, q, is_find, limit, budget, &xml, &rendered, &empty_t);
+            if (rc == RB_OK && empty_t) rb_sb_puts(&xml, is_find
                 ? "\n[emptyQueryTerms: query yielded no searchable terms; rephrase with concrete words]"
                 : "\n[emptyQueryTerms: topic yielded no searchable terms; rephrase with concrete words]");
-            if (xml.oom) {
-                rb_sb_free(&open_t); rb_sb_free(&close_t); free(hits); rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
-                mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"internal\"}"); return RB_OK;
+            if (rc != RB_OK || xml.oom) {
+                rb_db_close(db); rb_sb_free(&xml); rb_id_list_free(&rendered);
+                if (rc == RB_ERR_BUDGET) mcp_emit_refusal(id, "budget", modern);
+                else mcp_emit_err(id, -32603, "Internal error", "{\"code\":\"store\"}");
+                return RB_OK;
             }
-            rb_sb_free(&open_t); rb_sb_free(&close_t);
-            free(hits);
         } else {
             rc = rb_compose_wake_db(db, session_scope, (global_scope && global_scope[0]) ? global_scope : NULL,
                                     budget, carrier_id, "mcp", &xml, &rendered, err_buf, err_cap);

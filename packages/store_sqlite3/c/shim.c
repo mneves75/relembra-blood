@@ -102,30 +102,34 @@ int rb_utf8_valid(const char *s, size_t len) {
     return 1;
 }
 
+#include "guard.h"
+
 void rb_sb_xml_esc(SBuf *b, const char *s) {
+    uint32_t before = 0, prev = 0;
     if (!s) return;
-    size_t slen = strlen(s), pos = 0;
+    size_t slen = strlen(s), pos = 0, plain = 0;
     while (pos < slen) {
         size_t start = pos;
         uint32_t cp = rb_utf8_decode((const unsigned char *)s, slen, &pos);
-        if (cp == '&') rb_sb_puts(b, "&amp;");
-        else if (cp == '<') rb_sb_puts(b, "&lt;");
-        else if (cp == '>') rb_sb_puts(b, "&gt;");
-        else if (cp == '"') rb_sb_puts(b, "&quot;");
-        else if (cp < 0x20 || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f)
-                 || cp == 0x2028 || cp == 0x2029
-                 || cp == 0x061c || cp == 0x200e || cp == 0x200f
-                 || (cp >= 0x202a && cp <= 0x202e)
-                 || (cp >= 0x2066 && cp <= 0x2069)
-                 || cp == 0x180e || (cp >= 0x200b && cp <= 0x200d)
-                 || cp == 0x2060 || cp == 0xfeff) {
-            char tmp[24];
+        const char *escape = NULL;
+        char tmp[24];
+        if (cp == '&') escape = "&amp;";
+        else if (cp == '<') escape = "&lt;";
+        else if (cp == '>') escape = "&gt;";
+        else if (cp == '"') escape = "&quot;";
+        else if (guard_unseen(before, prev, cp, s, slen, pos)) {
             snprintf(tmp, sizeof(tmp), "&#%u;", (unsigned)cp);
-            rb_sb_puts(b, tmp);
-        } else {
-            rb_sb_putn(b, s + start, pos - start);
+            escape = tmp;
         }
+        if (escape) {
+            if (start > plain) rb_sb_putn(b, s + plain, start - plain);
+            rb_sb_puts(b, escape);
+            plain = pos;
+        }
+        before = prev;
+        prev = cp;
     }
+    if (pos > plain) rb_sb_putn(b, s + plain, pos - plain);
 }
 
 int rb_write_stdout_all(const char *data, size_t len) {
@@ -417,150 +421,6 @@ void rb_compute_summary_fingerprint(const char *scope, const char *principal_id,
 }
 
 /* ---- Guard & provenance validation ---- */
-
-static int has_prefixed_tok(const char *s, size_t n, const char *pfx, size_t min_tail, int allow_dash, int allow_under) {
-    size_t pl = strlen(pfx);
-    if (pl == 0 || n < pl + min_tail) return 0;
-    for (size_t pos = 0; pos + pl <= n; pos++) {
-        if (memcmp(s + pos, pfx, pl) != 0) continue;
-        if (pos > 0 && isalnum((unsigned char)s[pos - 1])) continue;
-        size_t k = pos + pl, tail = 0;
-        while (k < n) {
-            unsigned char b = (unsigned char)s[k];
-            if (isalnum(b) || (allow_dash && b == '-') || (allow_under && b == '_')) { tail++; k++; }
-            else break;
-        }
-        if (tail >= min_tail) return 1;
-    }
-    return 0;
-}
-
-static int has_aws_key(const char *s, size_t n, const char *pfx) {
-    if (n < 20) return 0;
-    for (size_t pos = 0; pos + 20 <= n; pos++) {
-        if (pos > 0 && isalnum((unsigned char)s[pos - 1])) continue;
-        if (memcmp(s + pos, pfx, 4) != 0) continue;
-        int ok = 1;
-        for (size_t j = 4; j < 20; j++) {
-            unsigned char b = (unsigned char)s[pos + j];
-            if (!(isupper(b) || isdigit(b))) { ok = 0; break; }
-        }
-        if (ok && (pos + 20 == n || !isalnum((unsigned char)s[pos + 20]))) return 1;
-    }
-    return 0;
-}
-
-static int has_url_creds(const char *s, size_t n) {
-    for (size_t i = 0; i + 4 < n; i++) {
-        if (s[i] == ':' && s[i + 1] == '/' && s[i + 2] == '/') {
-            int colon = 0;
-            for (size_t j = i + 3; j < n; j++) {
-                char b = s[j];
-                if (b == ' ' || b == '\t' || b == '/') break;
-                if (b == ':') colon = 1;
-                else if (b == '@' && colon) return 1;
-            }
-        }
-    }
-    return 0;
-}
-
-static int is_secret_key_ci(const char *k, size_t kl) {
-    char low[64];
-    if (kl == 0 || kl >= sizeof(low)) return 0;
-    for (size_t i = 0; i < kl; i++) low[i] = (char)tolower((unsigned char)k[i]);
-    low[kl] = '\0';
-    static const char *SFXS[] = {"password", "passwd", "pwd", "secret", "token",
-                                 "api_key", "api-key", "apikey", "access_key",
-                                 "access-key", "credential", "credentials", NULL};
-    for (int i = 0; SFXS[i]; i++) {
-        size_t sl = strlen(SFXS[i]);
-        if (kl >= sl && strcmp(low + kl - sl, SFXS[i]) == 0) return 1;
-    }
-    return 0;
-}
-
-static int is_ref_val(const char *v, size_t vl) {
-    if (vl < 2) return 0;
-    if (v[0] == '$') return 1;
-    if (v[0] == '<' && v[vl - 1] == '>') return 1;
-    if (v[0] == '%' && v[vl - 1] == '%') return 1;
-    if (vl >= 4 && v[0] == '{' && v[1] == '{' && v[vl - 2] == '}' && v[vl - 1] == '}') return 1;
-    return 0;
-}
-
-static int has_secret_assign(const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        if (s[i] != '=' && s[i] != ':') continue;
-        size_t end = i;
-        while (end > 0 && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
-        if (end > 0 && (s[end - 1] == '"' || s[end - 1] == '\'')) end--;
-        size_t start = end;
-        while (start > 0 && (isalnum((unsigned char)s[start - 1]) || s[start - 1] == '_' || s[start - 1] == '-')) start--;
-        if (start < end && is_secret_key_ci(s + start, end - start)) {
-            size_t vp = i + 1;
-            while (vp < n && (s[vp] == ' ' || s[vp] == '\t')) vp++;
-            if (vp < n) {
-                size_t vs = vp, ve = vp;
-                if (s[vp] == '"' || s[vp] == '\'') {
-                    char q = s[vp]; vs = vp + 1; ve = vs;
-                    while (ve < n && s[ve] != q) ve++;
-                } else {
-                    while (ve < n && s[ve] != ' ' && s[ve] != '\t') ve++;
-                }
-                if (vs < ve && !is_ref_val(s + vs, ve - vs) && (ve - vs) >= 8) return 1;
-            }
-        }
-    }
-    return 0;
-}
-
-const char *rb_find_guard_violation(const char *s, size_t max_bytes) {
-    if (!s) return "blank";
-    size_t len = strlen(s);
-    if (!rb_utf8_valid(s, len)) return "ill-formed";
-    int has_nonspace = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n') { has_nonspace = 1; break; }
-    }
-    if (!has_nonspace) return "blank";
-    if (len > max_bytes) return "too-long";
-    size_t pos = 0;
-    while (pos < len) {
-        uint32_t cp = rb_utf8_decode((const unsigned char *)s, len, &pos);
-        if (cp == 10 || cp == 11 || cp == 12 || cp == 13 || cp == 0x85 || cp == 0x2028 || cp == 0x2029) return "multi-line";
-        if (cp == 0x061c || cp == 0x200e || cp == 0x200f || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)) return "bidi-character";
-        if (cp == 0x180e || (cp >= 0x200b && cp <= 0x200d) || cp == 0x2060 || cp == 0xfeff) return "zero-width-character";
-        if (cp == 0x00ad || (cp >= 0x2061 && cp <= 0x2064)) return "format-character";
-        if ((cp < 0x20 && cp != 9) || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f)) return "control-character";
-    }
-    if (strstr(s, "-----BEGIN ") && strstr(s, "PRIVATE KEY")) return "credential";
-    if (has_prefixed_tok(s, len, "ghp_", 36, 0, 0) || has_prefixed_tok(s, len, "gho_", 36, 0, 0) ||
-        has_prefixed_tok(s, len, "ghu_", 36, 0, 0) || has_prefixed_tok(s, len, "ghs_", 36, 0, 0) ||
-        has_prefixed_tok(s, len, "ghr_", 36, 0, 0) || has_prefixed_tok(s, len, "github_pat_", 50, 0, 1) ||
-        has_prefixed_tok(s, len, "glpat-", 20, 1, 1) || has_prefixed_tok(s, len, "sk-ant-", 20, 1, 1) ||
-        has_prefixed_tok(s, len, "sk-proj-", 20, 1, 1) || has_prefixed_tok(s, len, "sk-", 20, 1, 1) ||
-        has_prefixed_tok(s, len, "sk_live_", 16, 0, 0) || has_prefixed_tok(s, len, "rk_live_", 16, 0, 0) ||
-        has_prefixed_tok(s, len, "sk_test_", 16, 0, 0) || has_prefixed_tok(s, len, "rk_test_", 16, 0, 0) ||
-        has_prefixed_tok(s, len, "xoxb-", 10, 1, 0) || has_prefixed_tok(s, len, "xoxp-", 10, 1, 0) ||
-        has_prefixed_tok(s, len, "xoxa-", 10, 1, 0) || has_prefixed_tok(s, len, "xoxr-", 10, 1, 0) ||
-        has_prefixed_tok(s, len, "xoxs-", 10, 1, 0) || has_prefixed_tok(s, len, "AIza", 35, 1, 1) ||
-        has_prefixed_tok(s, len, "npm_", 36, 0, 0) || has_prefixed_tok(s, len, "hf_", 30, 0, 0) ||
-        has_prefixed_tok(s, len, "eyJ", 12, 1, 1) ||
-        has_aws_key(s, len, "AKIA") || has_aws_key(s, len, "ASIA") ||
-        has_url_creds(s, len) || has_secret_assign(s, len)) {
-        return "credential";
-    }
-    char *low = malloc(len + 1);
-    if (low) {
-        for (size_t i = 0; i < len; i++) low[i] = (char)tolower((unsigned char)s[i]);
-        low[len] = '\0';
-        int btok = has_prefixed_tok(low, len, "bearer ", 20, 1, 1);
-        free(low);
-        if (btok) return "credential";
-    }
-    return NULL;
-}
 
 const char *rb_check_identifier(const char *s, size_t max_bytes) {
     if (!s || !s[0]) return "blank";
@@ -1059,82 +919,17 @@ static const char *STOP_WORDS[] = {
     "those", "by", "from", "not", "yes", "do", "does", "did", NULL
 };
 
-int rb_is_stop_word(const char *tok) {
+static int rb_is_stop_word(const char *tok) {
     for (int i = 0; STOP_WORDS[i]; i++) if (strcmp(tok, STOP_WORDS[i]) == 0) return 1;
     return 0;
 }
 
-int rb_fold_cp(uint32_t cp, char *out) {
-    if (cp >= 0x0300 && cp <= 0x036f) return 0;
-    if (cp >= 'A' && cp <= 'Z') { *out = (char)(cp + 32); return 1; }
-    if ((cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9')) { *out = (char)cp; return 1; }
-    if ((cp >= 0xc0 && cp <= 0xc5) || (cp >= 0xe0 && cp <= 0xe5)) { *out = 'a'; return 1; }
-    if ((cp >= 0xc8 && cp <= 0xcb) || (cp >= 0xe8 && cp <= 0xeb)) { *out = 'e'; return 1; }
-    if ((cp >= 0xcc && cp <= 0xcf) || (cp >= 0xec && cp <= 0xef)) { *out = 'i'; return 1; }
-    if ((cp >= 0xd2 && cp <= 0xd6) || (cp >= 0xf2 && cp <= 0xf6) || cp == 0xd8 || cp == 0xf8) { *out = 'o'; return 1; }
-    if ((cp >= 0xd9 && cp <= 0xdc) || (cp >= 0xf9 && cp <= 0xfc)) { *out = 'u'; return 1; }
-    if (cp == 0xc7 || cp == 0xe7) { *out = 'c'; return 1; }
-    if (cp == 0xd1 || cp == 0xf1) { *out = 'n'; return 1; }
-    if (cp == 0xdd || cp == 0xfd || cp == 0xff) { *out = 'y'; return 1; }
-    return -1;
-}
-
-void rb_stem_token(const char *tok, char *out, size_t cap) {
-    size_t len = strlen(tok);
-    if (len < 4 || len + 1 > cap) { snprintf(out, cap, "%s", tok); return; }
-    if (len > 3 && strcmp(tok + len - 3, "ies") == 0) { snprintf(out, cap, "%.*sy", (int)(len - 3), tok); return; }
-    if (len > 3 && (strcmp(tok + len - 3, "oes") == 0 || strcmp(tok + len - 3, "aes") == 0)) { snprintf(out, cap, "%.*sao", (int)(len - 3), tok); return; }
-    if (len > 3 && strcmp(tok + len - 3, "ais") == 0) { snprintf(out, cap, "%.*sal", (int)(len - 3), tok); return; }
-    if (len > 3 && strcmp(tok + len - 3, "eis") == 0) { snprintf(out, cap, "%.*sel", (int)(len - 3), tok); return; }
-    if (len > 2 && strcmp(tok + len - 2, "ns") == 0) { snprintf(out, cap, "%.*sm", (int)(len - 2), tok); return; }
-    if (len > 3 && (strcmp(tok + len - 3, "res") == 0 || strcmp(tok + len - 3, "ses") == 0 || strcmp(tok + len - 3, "zes") == 0)) { snprintf(out, cap, "%.*s", (int)(len - 2), tok); return; }
-    if (tok[len - 1] == 's' && !(len >= 2 && (strcmp(tok + len - 2, "ss") == 0 || strcmp(tok + len - 2, "us") == 0 || strcmp(tok + len - 2, "is") == 0))) {
-        snprintf(out, cap, "%.*s", (int)(len - 1), tok); return;
-    }
-    snprintf(out, cap, "%s", tok);
-}
-
-static void bump_term(TermCount **arr, size_t *n, size_t *cap, const char *tok, int stop) {
-    for (size_t i = 0; i < *n; i++) {
-        if (strcmp((*arr)[i].term, tok) == 0) { (*arr)[i].all++; if (!stop) (*arr)[i].kept++; return; }
-    }
-    if (*n == *cap) { size_t nc = *cap == 0 ? 16 : *cap * 2; *arr = realloc(*arr, nc * sizeof(TermCount)); *cap = nc; }
-    snprintf((*arr)[*n].term, 128, "%s", tok);
-    (*arr)[*n].all = 1; (*arr)[*n].kept = stop ? 0 : 1; (*n)++;
-}
-
-void rb_tokenize_counts(const char *text, TermCount **exact, size_t *n_exact,
-                        TermCount **stems, size_t *n_stems, int *len_all, int *len_kept) {
-    *exact = NULL; *n_exact = 0; size_t ce = 0;
-    *stems = NULL; *n_stems = 0; size_t cs = 0;
-    *len_all = 0; *len_kept = 0;
-    if (!text) return;
-    size_t slen = strlen(text), pos = 0;
-    char tok[128]; size_t tlen = 0;
-    while (pos <= slen) {
-        int kind = -1; char folded = 0;
-        if (pos < slen) { uint32_t cp = rb_utf8_decode((const unsigned char *)text, slen, &pos); kind = rb_fold_cp(cp, &folded); }
-        else pos++;
-        if (kind == 0) continue;
-        if (kind == 1) { if (tlen < sizeof(tok) - 1) tok[tlen++] = folded; }
-        else if (tlen > 0) {
-            tok[tlen] = '\0';
-            if (tlen > 1 || (tok[0] >= '0' && tok[0] <= '9')) {
-                int stop = rb_is_stop_word(tok);
-                (*len_all)++; if (!stop) (*len_kept)++;
-                bump_term(exact, n_exact, &ce, tok, stop);
-                char st[128]; rb_stem_token(tok, st, sizeof(st));
-                bump_term(stems, n_stems, &cs, st, stop);
-            }
-            tlen = 0;
-        }
-    }
-}
+#include "terms.h"
 
 int rb_index_memory_terms(RbDb *db, int64_t position, const char *memory_id,
                           const char *scope, int64_t seq, const char *text) {
     TermCount *exact = NULL, *stems = NULL; size_t ne = 0, ns = 0; int la = 0, lk = 0;
-    rb_tokenize_counts(text, &exact, &ne, &stems, &ns, &la, &lk);
+    if (rb_tokenize_counts(text, &exact, &ne, &stems, &ns, &la, &lk)) return RB_ERR_IO;
     RbStmt *s = NULL;
     if (rb_prepare(db, "INSERT INTO term_docs (position, memory_id, scope, seq, length_all, length_kept) VALUES (?, ?, ?, ?, ?, ?)", &s) != SQLITE_OK) { free(exact); free(stems); return RB_ERR_SQLITE; }
     rb_bind_int(s, 1, position); rb_bind_text(s, 2, memory_id);
@@ -1229,15 +1024,34 @@ void rb_free_scopes(char **arr, size_t n) {
 
 typedef struct {
     int64_t pos, seq;
-    char id[260];
-    int used, length, ef[RB_MAX_QUERY_TERMS], sf[RB_MAX_QUERY_TERMS];
+    size_t id_offset;
+    int used, length;
+    /* Exact matches win over stems. A negative count denotes a stem-only match. */
+    int frequency[RB_MAX_QUERY_TERMS];
 } PosAcc;
 
-static int cmp_hits(const void *a, const void *b) {
-    const Hit *ha = (const Hit *)a, *hb = (const Hit *)b;
-    if (ha->score != hb->score) return (ha->score < hb->score) ? 1 : -1;
-    if (ha->seq != hb->seq) return (ha->seq < hb->seq) ? 1 : -1;
-    return strcmp(ha->id, hb->id);
+typedef struct {
+    const PosAcc *doc;
+    const char *id;
+    double score;
+} Ranked;
+
+static int better(const Ranked *a, const Ranked *b) {
+    if (a->score != b->score) return a->score > b->score;
+    if (a->doc->seq != b->doc->seq) return a->doc->seq > b->doc->seq;
+    return strcmp(a->id, b->id) < 0;
+}
+
+/* A heap lets us stop at the requested live prefix without sorting full memory rows.
+   Missing or retracted positions can still be skipped without losing the next match. */
+static void sift_rank(Ranked *heap, size_t n, size_t i) {
+    while (i < n / 2) {
+        size_t child = i * 2 + 1;
+        if (child + 1 < n && better(&heap[child + 1], &heap[child])) child++;
+        if (!better(&heap[child], &heap[i])) break;
+        Ranked tmp = heap[i]; heap[i] = heap[child]; heap[child] = tmp;
+        i = child;
+    }
 }
 
 static size_t pos_hash_idx(PosAcc *tab, size_t cap, int64_t pos) {
@@ -1247,15 +1061,76 @@ static size_t pos_hash_idx(PosAcc *tab, size_t cap, int64_t pos) {
     return idx;
 }
 
-static int pos_tab_grow(PosAcc **tab, size_t *cap, size_t *count) {
-    if ((*count + 1) * 2 <= *cap) return 1;
-    size_t ncap = (*cap == 0) ? 1024 : (*cap * 2);
-    PosAcc *nt = calloc(ncap, sizeof(PosAcc));
-    if (!nt) return 0;
-    for (size_t i = 0; i < *cap; i++) {
-        if ((*tab)[i].used) { nt[pos_hash_idx(nt, ncap, (*tab)[i].pos)] = (*tab)[i]; }
+typedef struct {
+    PosAcc *tab;
+    size_t cap, count;
+    SBuf ids;
+} Positions;
+
+static PosAcc *posting(Positions *p, RbStmt *s) {
+    int64_t pos = rb_int(s, 0);
+    size_t i = p->cap ? pos_hash_idx(p->tab, p->cap, pos) : 0;
+    if (p->cap && p->tab[i].used) return p->tab + i;
+    if (p->count >= p->cap / 2) {
+        size_t cap = p->cap ? p->cap * 2 : 256;
+        PosAcc *tab = calloc(cap, sizeof(*tab));
+        if (!tab) return NULL;
+        for (size_t j = 0; j < p->cap; j++) {
+            if (p->tab[j].used) tab[pos_hash_idx(tab, cap, p->tab[j].pos)] = p->tab[j];
+        }
+        free(p->tab); p->tab = tab; p->cap = cap;
+        i = pos_hash_idx(tab, cap, pos);
     }
-    free(*tab); *tab = nt; *cap = ncap; return 1;
+    PosAcc *a = p->tab + i;
+    a->used = 1;
+    a->pos = pos;
+    a->seq = rb_int(s, 2);
+    a->length = rb_int(s, 3);
+    a->id_offset = p->ids.len;
+    rb_sb_puts(&p->ids, rb_text(s, 4));
+    rb_sb_putc(&p->ids, 0);
+    p->count++;
+    return p->ids.oom ? NULL : a;
+}
+
+static int load_ranked(RbDb *db, char **scopes, size_t ns, Ranked *heap, size_t n,
+                       int64_t limit, Hit **out_hits, size_t *out_n) {
+    if (!n) return RB_OK;
+    for (size_t i = n / 2; i > 0; i--) sift_rank(heap, n, i - 1);
+    size_t wanted = limit > 0 && (uint64_t)limit < n ? (size_t)limit : n;
+    Hit *hits = calloc(wanted, sizeof(*hits));
+    if (!hits) return RB_ERR_IO;
+    RbStmt *s = NULL;
+    rb_prepare(db, "SELECT id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status "
+                   "FROM memories WHERE position = ? AND status = 'live'", &s);
+    size_t kept = 0;
+    while (s && n && kept < wanted && !db->error) {
+        Ranked top = heap[0];
+        heap[0] = heap[--n];
+        sift_rank(heap, n, 0);
+        rb_reset(s); rb_bind_int(s, 1, top.doc->pos);
+        if (rb_step(s) != SQLITE_ROW) continue;
+        const char *scope = rb_text(s, 1);
+        size_t j = 0;
+        while (j < ns && strcmp(scopes[j], scope)) j++;
+        if (j == ns || strcmp(top.id, rb_text(s, 0)) || strlen(top.id) >= sizeof(hits->id)) {
+            db->error = RB_ERR_INTEGRITY;
+            break;
+        }
+        Hit *h = &hits[kept++];
+        h->pos = top.doc->pos; h->seq = top.doc->seq; h->score = top.score;
+        strcpy(h->id, top.id);
+        snprintf(h->scope, sizeof(h->scope), "%s", scope);
+        h->pinned = rb_int(s, 2); h->noted_at = rb_int(s, 3);
+        h->rev = rb_int(s, 4); h->at = rb_int(s, 5);
+        rb_extract_trust(rb_text(s, 6), h->trust, sizeof(h->trust));
+        snprintf(h->text, sizeof(h->text), "%s", rb_text(s, 7));
+        snprintf(h->status, sizeof(h->status), "%s", rb_text(s, 8));
+    }
+    rb_finalize(s);
+    if (db->error) { free(hits); return db->error; }
+    *out_hits = hits; *out_n = kept;
+    return RB_OK;
 }
 
 int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
@@ -1263,122 +1138,90 @@ int rb_rank_posting_indexed(RbDb *db, char **scopes, size_t nscopes,
                             Hit **out_hits, size_t *out_n, int *out_empty_terms) {
     *out_hits = NULL; *out_n = 0;
     if (out_empty_terms) *out_empty_terms = 0;
-    if (nscopes == 0 || !query || !query[0]) { if (out_empty_terms) *out_empty_terms = 1; return RB_OK; }
-
-    TermCount *q_all = NULL, *q_unused = NULL; size_t nqa = 0, nu = 0; int qla = 0, qlk = 0;
-    rb_tokenize_counts(query, &q_all, &nqa, &q_unused, &nu, &qla, &qlk);
-    free(q_unused);
-    if (nqa == 0) { free(q_all); if (out_empty_terms) *out_empty_terms = 1; return RB_OK; }
-    int keep_stops = (qlk == 0);
-    char q_exact[RB_MAX_QUERY_TERMS][128], q_stem[RB_MAX_QUERY_TERMS][128];
-    size_t nq = 0;
-    for (size_t i = 0; i < nqa && nq < RB_MAX_QUERY_TERMS; i++) {
-        if (!keep_stops && q_all[i].kept == 0) continue;
-        snprintf(q_exact[nq], 128, "%s", q_all[i].term);
-        rb_stem_token(q_all[i].term, q_stem[nq], 128);
-        nq++;
+    TermCount *terms = NULL;
+    size_t nt = 0, nq = 0;
+    int all, kept;
+    if (rb_tokenize_counts(query, &terms, &nt, NULL, NULL, &all, &kept)) return RB_ERR_IO;
+    if (!nt || !nscopes) {
+        if (out_empty_terms) *out_empty_terms = 1;
+        free(terms);
+        return RB_OK;
     }
-    free(q_all);
-    if (nq == 0) { if (out_empty_terms) *out_empty_terms = 1; return RB_OK; }
+    int keep_stops = !kept;
+    for (size_t i = 0; i < nt && nq < RB_MAX_QUERY_TERMS; i++)
+        if (keep_stops || terms[i].kept) terms[nq++] = terms[i];
 
-    SBuf ph; rb_sb_init(&ph);
-    for (size_t i = 0; i < nscopes; i++) { if (i > 0) rb_sb_putc(&ph, ','); rb_sb_putc(&ph, '?'); }
-    SBuf sql_stat; rb_sb_init(&sql_stat);
-    rb_sb_puts(&sql_stat, "SELECT coalesce(sum(memories),0), coalesce(sum(length_all),0), coalesce(sum(length_kept),0) FROM term_scopes WHERE scope IN (");
-    rb_sb_puts(&sql_stat, ph.data); rb_sb_putc(&sql_stat, ')');
-    RbStmt *s = NULL; int64_t n_docs = 0, sum_all = 0, sum_kept = 0;
-    if (rb_prepare(db, sql_stat.data, &s) == SQLITE_OK) {
-        for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)(i + 1), scopes[i]);
-        if (rb_step(s) == SQLITE_ROW) { n_docs = rb_int(s, 0); sum_all = rb_int(s, 1); sum_kept = rb_int(s, 2); }
-        rb_finalize(s);
-    }
-    rb_sb_free(&sql_stat);
-    if (db->error || n_docs == 0) { rb_sb_free(&ph); return db->error; }
-    double avgdl = (double)(keep_stops ? sum_all : sum_kept) / (double)n_docs;
-    if (avgdl <= 0.0) avgdl = 1.0;
+    int rc = RB_OK;
+    Positions p = {0};
+    SBuf ph = {0}, sql = {0};
+    RbStmt *s = NULL;
+    Ranked *heap = NULL;
+    for (size_t i = 0; i < nscopes; i++) rb_sb_puts(&ph, i ? ",?" : "?");
+    rb_sb_puts(&sql, "SELECT coalesce(sum(memories),0), coalesce(sum(");
+    rb_sb_puts(&sql, keep_stops ? "length_all" : "length_kept");
+    rb_sb_puts(&sql, "),0) FROM term_scopes WHERE scope IN (");
+    rb_sb_puts(&sql, ph.data); rb_sb_putc(&sql, ')');
+    if (ph.oom || sql.oom) { rc = RB_ERR_IO; goto done; }
+    if (rb_prepare(db, sql.data, &s)) goto done;
+    for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)i + 1, scopes[i]);
+    if (rb_step(s) != SQLITE_ROW) goto done;
+    int64_t docs = rb_int(s, 0);
+    if (!docs) goto done;
+    double avg = (double)rb_int(s, 1) / (double)docs;
+    if (avg <= 0.0) avg = 1.0;
+    rb_finalize(s); s = NULL;
+    rb_sb_free(&sql);
 
-    SBuf sql_post; rb_sb_init(&sql_post);
-    rb_sb_puts(&sql_post, "SELECT p.position, p.count_all, p.count_kept, d.seq, d.length_all, d.length_kept, d.memory_id "
-                         "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
-    rb_sb_puts(&sql_post, ph.data); rb_sb_puts(&sql_post, ") AND form = ? AND term = ?");
-    RbStmt *ps = NULL;
-    if (rb_prepare(db, sql_post.data, &ps) != SQLITE_OK) { rb_sb_free(&sql_post); rb_sb_free(&ph); return RB_ERR_SQLITE; }
-    PosAcc *tab = calloc(1024, sizeof(PosAcc)); size_t tcap = 1024, tcnt = 0;
-    if (!tab) { rb_finalize(ps); rb_sb_free(&sql_post); rb_sb_free(&ph); return RB_ERR_IO; }
-    double idf_e[RB_MAX_QUERY_TERMS] = {0}, idf_s[RB_MAX_QUERY_TERMS] = {0};
+    rb_sb_puts(&sql, keep_stops ? "SELECT p.position,p.count_all,d.seq,d.length_all,d.memory_id "
+                                 : "SELECT p.position,p.count_kept,d.seq,d.length_kept,d.memory_id ");
+    rb_sb_puts(&sql, "FROM term_postings p JOIN term_docs d ON d.position=p.position AND d.scope=p.scope WHERE p.scope IN (");
+    rb_sb_puts(&sql, ph.data); rb_sb_puts(&sql, ") AND form = ? AND term = ?");
+    if (sql.oom) { rc = RB_ERR_IO; goto done; }
+    if (rb_prepare(db, sql.data, &s)) goto done;
+    for (size_t i = 0; i < nscopes; i++) rb_bind_text(s, (int)i + 1, scopes[i]);
+    double idf[2][RB_MAX_QUERY_TERMS];
     for (size_t t = 0; t < nq; t++) {
-        for (int form = 0; form <= 1; form++) {
-            rb_reset(ps);
-            for (size_t i = 0; i < nscopes; i++) rb_bind_text(ps, (int)(i + 1), scopes[i]);
-            rb_bind_int(ps, (int)(nscopes + 1), form);
-            rb_bind_text(ps, (int)(nscopes + 2), form == 0 ? q_exact[t] : q_stem[t]);
+        for (int form = 0; form < 2; form++) {
+            rb_reset(s);
+            rb_bind_int(s, (int)nscopes + 1, form);
+            rb_bind_text(s, (int)nscopes + 2, form ? terms[t].stem : terms[t].term);
             int64_t df = 0;
-            while (rb_step(ps) == SQLITE_ROW) {
-                int64_t pos = rb_int(ps, 0);
-                int f = keep_stops ? rb_int(ps, 1) : rb_int(ps, 2);
+            while (rb_step(s) == SQLITE_ROW) {
+                int f = rb_int(s, 1);
                 if (f <= 0) continue;
                 df++;
-                if (!pos_tab_grow(&tab, &tcap, &tcnt)) { db->error = RB_ERR_IO; break; }
-                size_t idx = pos_hash_idx(tab, tcap, pos);
-                if (!tab[idx].used) {
-                    tab[idx].used = 1; tab[idx].pos = pos; tcnt++;
-                    tab[idx].seq = rb_int(ps, 3);
-                    tab[idx].length = rb_int(ps, keep_stops ? 4 : 5);
-                    snprintf(tab[idx].id, sizeof(tab[idx].id), "%s", rb_text(ps, 6));
-                }
-                if (form == 0) tab[idx].ef[t] += f; else tab[idx].sf[t] += f;
+                PosAcc *a = posting(&p, s);
+                if (!a) { rc = RB_ERR_IO; goto done; }
+                if (!form) a->frequency[t] = f;
+                else if (!a->frequency[t]) a->frequency[t] = -f;
             }
-            double idf = log(1.0 + ((double)n_docs - (double)df + 0.5) / ((double)df + 0.5));
-            if (form == 0) idf_e[t] = idf; else idf_s[t] = idf;
+            if (db->error) goto done;
+            idf[form][t] = log(1.0 + ((double)docs - (double)df + 0.5) / ((double)df + 0.5));
         }
     }
-    rb_finalize(ps); rb_sb_free(&sql_post); rb_sb_free(&ph);
-    if (db->error || tcnt == 0) { free(tab); return db->error; }
-
-    Hit *scored = calloc(tcnt, sizeof(Hit)); size_t nsc = 0;
-    if (!scored) { free(tab); return RB_ERR_IO; }
-    for (size_t i = 0; i < tcap; i++) {
-        if (!tab[i].used) continue;
-        double dl = tab[i].length;
-        double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * dl) / avgdl);
+    if (!p.count) goto done;
+    heap = calloc(p.count, sizeof(*heap));
+    if (!heap) { rc = RB_ERR_IO; goto done; }
+    size_t n = 0;
+    for (size_t i = 0; i < p.cap; i++) {
+        const PosAcc *a = p.tab + i;
+        if (!a->used) continue;
+        double norm = RB_BM25_K1 * (1.0 - RB_BM25_B + (RB_BM25_B * a->length) / avg);
         double score = 0.0;
         for (size_t t = 0; t < nq; t++) {
-            if (tab[i].ef[t] > 0) score += (idf_e[t] * (double)tab[i].ef[t] * (RB_BM25_K1 + 1.0)) / ((double)tab[i].ef[t] + norm);
-            else if (tab[i].sf[t] > 0) score += RB_BM25_STEM_W * ((idf_s[t] * (double)tab[i].sf[t] * (RB_BM25_K1 + 1.0)) / ((double)tab[i].sf[t] + norm));
+            int f = a->frequency[t];
+            if (!f) continue;
+            double tf = abs(f);
+            double weight = f > 0 ? 1.0 : RB_BM25_STEM_W;
+            score += weight * ((idf[f < 0][t] * tf * (RB_BM25_K1 + 1.0)) / (tf + norm));
         }
-        if (score > 0.0) {
-            Hit *h = &scored[nsc++];
-            h->pos = tab[i].pos; h->seq = tab[i].seq; h->score = score;
-            strcpy(h->id, tab[i].id);
-        }
+        if (score > 0) heap[n++] = (Ranked){a, p.ids.data + a->id_offset, score};
     }
-    free(tab);
-    if (nsc > 1) qsort(scored, nsc, sizeof(Hit), cmp_hits);
-
-    RbStmt *ms = NULL;
-    rb_prepare(db, "SELECT id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status FROM memories WHERE position = ? AND status = 'live'", &ms);
-    size_t kept = 0;
-    for (size_t i = 0; i < nsc && (limit <= 0 || kept < (size_t)limit); i++) {
-        rb_reset(ms); rb_bind_int(ms, 1, scored[i].pos);
-        if (rb_step(ms) != SQLITE_ROW) continue;
-        int allowed = 0;
-        for (size_t j = 0; j < nscopes; ++j)
-            if (!strcmp(scopes[j], rb_text(ms, 1))) allowed = 1;
-        if (!allowed || strcmp(scored[i].id, rb_text(ms, 0))) { db->error = RB_ERR_INTEGRITY; break; }
-        Hit *h = &scored[kept++];
-        h->pos = scored[i].pos; h->seq = scored[i].seq; h->score = scored[i].score;
-        snprintf(h->id, sizeof(h->id), "%s", rb_text(ms, 0));
-        snprintf(h->scope, sizeof(h->scope), "%s", rb_text(ms, 1));
-        h->pinned = rb_int(ms, 2); h->noted_at = rb_int(ms, 3);
-        h->rev = rb_int(ms, 4); h->at = rb_int(ms, 5);
-        rb_extract_trust(rb_text(ms, 6), h->trust, sizeof(h->trust));
-        snprintf(h->text, sizeof(h->text), "%s", rb_text(ms, 7));
-        snprintf(h->status, sizeof(h->status), "%s", rb_text(ms, 8));
-    }
-    rb_finalize(ms);
-    if (db->error) { free(scored); return db->error; }
-    *out_hits = scored; *out_n = kept;
-    return RB_OK;
+    rc = load_ranked(db, scopes, nscopes, heap, n, limit, out_hits, out_n);
+done:
+    rb_finalize(s); rb_sb_free(&sql); rb_sb_free(&ph);
+    free(terms); free(p.tab); rb_sb_free(&p.ids); free(heap);
+    return db->error ? db->error : rc;
 }
 
 /* ---- Core DB mutations & serializers ---- */
@@ -1983,10 +1826,14 @@ void rb_append_memory_row_json(RbStmt *s, int c, SBuf *out) {
     rb_sb_putc(out, '}');
 }
 
+static const char memory_by_id[] =
+    "SELECT id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status, "
+    "superseded_by, sources, origin FROM memories WHERE id = ?";
+
 void rb_append_memory_json(RbDb *db, const char *id, SBuf *out, int *out_found) {
     if (out_found) *out_found = 0;
     RbStmt *s = NULL;
-    if (rb_prepare(db, "SELECT id, scope, seq, pinned, noted_at, revision_number, text, revised_at, provenance, status, superseded_by, sources, origin FROM memories WHERE id = ?", &s) == SQLITE_OK) {
+    if (rb_prepare(db, memory_by_id, &s) == SQLITE_OK) {
         rb_bind_text(s, 1, id);
         if (rb_step(s) == SQLITE_ROW) { rb_append_memory_row_json(s, 0, out); if (out_found) *out_found = 1; rb_finalize(s); return; }
         rb_finalize(s);
@@ -2020,70 +1867,7 @@ void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int64_t 
     rb_sb_puts(out, "</memory>");
 }
 
-int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
-                      SBuf *xml, IdList *out_ids, SBuf *pinned_json) {
-    rb_sb_init(xml);
-    if (pinned_json) { rb_sb_init(pinned_json); rb_sb_putc(pinned_json, '['); }
-    const size_t overhead = strlen("<wake>\n</wake>");
-    if (budget_bytes <= 0 || (size_t)budget_bytes < overhead) {
-        if (pinned_json) rb_sb_putc(pinned_json, ']');
-        return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
-    }
-    rb_sb_puts(xml, "<wake>\n");
-    RbStmt *s = NULL; int in_pinned_prefix = 1, pinned_cnt = 0;
-    if (rb_prepare(db,
-            "SELECT id, scope, revision_number, revised_at, provenance, text, pinned "
-            "FROM memories WHERE scope = ? AND status = 'live' "
-            "ORDER BY CASE WHEN pinned AND provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 0 "
-            "              WHEN provenance NOT LIKE '%\"trust\":\"untrusted\"%' THEN 1 ELSE 2 END ASC, "
-            "         seq DESC, id ASC", &s) != SQLITE_OK) {
-        return RB_ERR_SQLITE;
-    }
-    rb_bind_text(s, 1, scope);
-    int wstep;
-    while ((wstep = rb_step(s)) == SQLITE_ROW) {
-        const char *id = rb_text(s, 0);
-        const char *sc = rb_text(s, 1);
-        int64_t rev = rb_int(s, 2);
-        int64_t at = rb_int(s, 3);
-        const char *prov = rb_text(s, 4);
-        const char *txt = rb_text(s, 5);
-        int pinned = rb_int(s, 6);
-        char trust[16]; rb_extract_trust(prov, trust, sizeof(trust));
-        int is_eff_pinned = (pinned == 1 && strcmp(trust, "untrusted") != 0);
-        SBuf line; rb_sb_init(&line);
-        rb_append_xml_memory(&line, id, sc, rev, at, trust, txt, NULL);
-        rb_sb_putc(&line, '\n');
-        if (line.oom) { rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-        if (xml->len + line.len + strlen("</wake>") <= (size_t)budget_bytes) {
-            rb_sb_putn(xml, line.data, line.len);
-            if (xml->oom || (out_ids && rb_id_list_push(out_ids, id) != RB_OK)) {
-                rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO;
-            }
-            if (in_pinned_prefix && is_eff_pinned && pinned_json) {
-                if (pinned_cnt > 0) rb_sb_putc(pinned_json, ',');
-                rb_sb_json_str(pinned_json, id); pinned_cnt++;
-                if (pinned_json->oom) { rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            } else in_pinned_prefix = 0;
-        } else {
-            in_pinned_prefix = 0;
-            SBuf idx; rb_sb_init(&idx);
-            rb_sb_puts(&idx, "<index id=\""); rb_sb_xml_esc(&idx, id); rb_sb_puts(&idx, "\"/>\n");
-            if (idx.oom) { rb_sb_free(&idx); rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            if (xml->len + idx.len + strlen("</wake>") <= (size_t)budget_bytes) {
-                rb_sb_putn(xml, idx.data, idx.len);
-                if (xml->oom) { rb_sb_free(&idx); rb_sb_free(&line); rb_finalize(s); return RB_ERR_IO; }
-            }
-            rb_sb_free(&idx);
-        }
-        rb_sb_free(&line);
-    }
-    rb_finalize(s);
-    if (wstep != SQLITE_DONE) return RB_ERR_SQLITE;
-    rb_sb_puts(xml, "</wake>");
-    if (pinned_json) rb_sb_putc(pinned_json, ']');
-    return (xml->oom || (pinned_json && pinned_json->oom)) ? RB_ERR_IO : RB_OK;
-}
+#include "context.h"
 
 int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carrier_kind,
                               const IdList *ids, int64_t now_ms, int *out_hit_redacted) {
@@ -2452,11 +2236,20 @@ int64_t rb_sqlite_cli_note(const char *path, const char *scope, const char *text
 int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
                             const char *query, int64_t limit,
                             Hit **out_hits, size_t *out_n, int *out_empty_terms) {
-    Hit exact; int got_exact = 0;
-    const char *qtrim = query; while (isspace((unsigned char)*qtrim)) qtrim++;
-    size_t qlen = strlen(qtrim); while (qlen > 0 && isspace((unsigned char)qtrim[qlen - 1])) qlen--;
-    if (qlen > 0 && qlen <= RB_MAX_ID_BYTES && !memchr(qtrim, ' ', qlen) && !memchr(qtrim, '\t', qlen)) {
-        char *qid = malloc(qlen + 1); if (!qid) return RB_ERR_IO; memcpy(qid, qtrim, qlen); qid[qlen] = '\0';
+    Hit exact = {0}; int got_exact = 0;
+    size_t len = strlen(query), start = 0, end = 0;
+    for (size_t pos = 0; pos < len;) {
+        size_t off = pos;
+        uint32_t cp = rb_utf8_decode((const unsigned char *)query, len, &pos);
+        if (rb_unicode_flags(cp) & RB_SPACE) continue;
+        if (end && off != end) { end = 0; break; }
+        if (!end) start = off;
+        end = pos;
+    }
+    if (end && end - start <= RB_MAX_ID_BYTES) {
+        char qid[RB_MAX_ID_BYTES + 1];
+        memcpy(qid, query + start, end - start);
+        qid[end - start] = '\0';
         RbStmt *es = NULL;
         if (rb_prepare(db, "SELECT position, seq, id, scope, pinned, noted_at, revision_number, revised_at, provenance, text, status FROM memories WHERE id = ? AND status = 'live'", &es) == SQLITE_OK) {
             rb_bind_text(es, 1, qid);
@@ -2476,7 +2269,6 @@ int rb_find_ranked(RbDb *db, char **scopes, size_t ns,
             }
             rb_finalize(es);
         }
-        free(qid);
     }
 
     if (!got_exact) return rb_rank_posting_indexed(db, scopes, ns, query, limit, out_hits, out_n, out_empty_terms);
@@ -2510,18 +2302,29 @@ int64_t rb_sqlite_cli_find(const char *path, const char *session, const char *gl
 
     if (json_mode) {
         SBuf out; rb_sb_init(&out); rb_sb_puts(&out, "{\"results\":[");
+        RbStmt *row = NULL;
+        if (nh) rb_prepare(db, memory_by_id, &row);
         for (size_t i = 0; i < nh; i++) {
             if (i > 0) rb_sb_putc(&out, ',');
-            rb_sb_puts(&out, "{\"memory\":"); int f = 0; rb_append_memory_json(db, hits[i].id, &out, &f);
-            if (db->error || !f) {
+            rb_reset(row);
+            rb_bind_text(row, 1, hits[i].id);
+            if (rb_step(row) != SQLITE_ROW || strcmp(rb_text(row, 1), hits[i].scope) || strcmp(rb_text(row, 9), "live")) {
                 rc = db->error ? db->error : RB_ERR_STATE;
+                rb_finalize(row);
                 free(hits); rb_sb_free(&out); rb_db_close(db);
                 return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "find row unavailable");
             }
-            char scb[48]; snprintf(scb, sizeof(scb), "%.15g", hits[i].score);
+            rb_sb_puts(&out, "{\"memory\":");
+            rb_append_memory_row_json(row, 0, &out);
+            char scb[48]; snprintf(scb, sizeof(scb), "%.17g", hits[i].score);
             rb_sb_puts(&out, ",\"score\":"); rb_sb_puts(&out, scb); rb_sb_putc(&out, '}');
         }
+        rb_finalize(row);
         rb_sb_puts(&out, nh == 0 && empty_terms ? "],\"emptyQueryTerms\":true}" : "]}");
+        if (out.oom) {
+            free(hits); rb_sb_free(&out); rb_db_close(db);
+            return rb_write_cli_err(err_buf, err_cap, RB_ERR_IO, "store", NULL, "find output allocation failed");
+        }
         emit_json_ok_raw(out.data, out.len); rb_sb_free(&out);
     } else if (nh == 0 && empty_terms) {
         const char *msg = "notice: query yielded no searchable terms (distinct from 0 matching memories)";
@@ -2618,21 +2421,14 @@ int64_t rb_sqlite_cli_brief(const char *path, const char *session, const char *g
     if (rc != RB_OK) return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed");
     char *scopes[2]; size_t ns = 0; scopes[ns++] = (char *)session;
     if (global && global[0] && strcmp(global, session) != 0) scopes[ns++] = (char *)global;
-    Hit *hits = NULL; size_t nh = 0; int empty_terms = 0;
-    rc = rb_rank_posting_indexed(db, scopes, ns, topic, 50, &hits, &nh, &empty_terms);
-    rb_db_close(db);
-    if (rc) return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "brief failed");
-
     SBuf xml; rb_sb_init(&xml); IdList ids = {0};
-    rb_sb_puts(&xml, "<brief>\n");
-    for (size_t i = 0; i < nh; i++) {
-        SBuf ln; rb_sb_init(&ln);
-        rb_append_xml_memory(&ln, hits[i].id, hits[i].scope, hits[i].rev, hits[i].at, hits[i].trust, hits[i].text, NULL);
-        rb_sb_putc(&ln, '\n');
-        if (xml.len + ln.len + strlen("</brief>") <= (size_t)b) { rb_sb_putn(&xml, ln.data, ln.len); rb_id_list_push(&ids, hits[i].id); }
-        rb_sb_free(&ln);
+    int empty_terms = 0;
+    rc = rb_build_ranked_xml(db, scopes, ns, topic, 0, 0, b, &xml, &ids, &empty_terms);
+    rb_db_close(db);
+    if (rc) {
+        rb_sb_free(&xml); rb_id_list_free(&ids);
+        return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), NULL, "brief failed");
     }
-    rb_sb_puts(&xml, "</brief>"); free(hits);
     if (json_mode) {
         SBuf out; rb_sb_init(&out);
         rb_sb_puts(&out, "{\"text\":"); rb_sb_json_str(&out, xml.data);
@@ -2954,16 +2750,7 @@ int64_t rb_sqlite_cli_pending(const char *path, const char *scope, int64_t limit
     if (rc != RB_OK) return rb_write_cli_err(err_buf, err_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed");
     RbStmt *s = NULL; SBuf jout, tout; rb_sb_init(&jout); rb_sb_init(&tout);
     rb_sb_puts(&jout, "{\"memories\":["); int first = 1;
-    if (rb_prepare(db,
-            db->pg ?
-            "SELECT m.id, m.scope, m.seq, m.pinned, m.noted_at, m.revision_number, m.text, m.revised_at, m.provenance, m.status, m.superseded_by, m.sources, m.origin "
-            "FROM memories m WHERE m.scope = ?1 AND m.status = 'live' AND NOT m.pinned AND m.sources IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM memories sm WHERE sm.scope = ?1 AND sm.status = 'live' AND sm.sources IS NOT NULL AND sm.sources::jsonb @> jsonb_build_array(jsonb_build_object('memoryId',m.id,'revision',m.revision_number))) "
-            "ORDER BY m.seq ASC, m.id ASC LIMIT ?2" :
-            "SELECT m.id, m.scope, m.seq, m.pinned, m.noted_at, m.revision_number, m.text, m.revised_at, m.provenance, m.status, m.superseded_by, m.sources, m.origin "
-            "FROM memories m WHERE m.scope = ?1 AND m.status = 'live' AND NOT m.pinned AND m.sources IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM memories sm, json_each(sm.sources) je WHERE sm.scope = ?1 AND sm.status = 'live' AND sm.sources IS NOT NULL AND json_extract(je.value, '$.memoryId') = m.id AND json_extract(je.value, '$.revision') = m.revision_number) "
-            "ORDER BY m.seq ASC, m.id ASC LIMIT ?2", &s) == SQLITE_OK) {
+    if (prepare_pending(db, &s) == SQLITE_OK) {
         rb_bind_text(s, 1, scope); rb_bind_int(s, 2, limit);
         while (rb_step(s) == SQLITE_ROW) {
             if (json_mode) { if (!first) rb_sb_putc(&jout, ','); rb_append_memory_row_json(s, 0, &jout); }
@@ -3543,6 +3330,11 @@ int64_t rb_sqlite_cli_mcp_config(const char *path, const char *session, const ch
 
 /* ---- Benchmark & eval-candidate ---- */
 
+static int compare_elapsed(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
 int64_t rb_sqlite_bench_find(const char *path, const char *scope, const char *query,
                              int64_t runs, char *out, size_t out_cap) {
     if (runs <= 0) runs = 50;
@@ -3550,16 +3342,24 @@ int64_t rb_sqlite_bench_find(const char *path, const char *scope, const char *qu
     int rc = open_obs_or_rw(path, &db, &r, &m);
     if (rc != RB_OK) return rb_write_cli_err(out, out_cap, rc, rb_rc_to_code(rc), r, m ? m : "open failed");
     char **scopes = NULL; size_t nscopes = 0; rb_split_scopes(scope, &scopes, &nscopes);
-    for (int i = 0; i < 5; i++) { Hit *h = NULL; size_t n = 0; rb_rank_posting_indexed(db, scopes, nscopes, query, 10, &h, &n, NULL); free(h); }
-    double *ms = calloc((size_t)runs, sizeof(double)); size_t last_n = 0;
-    for (int64_t i = 0; i < runs; i++) {
-        struct timeval t0, t1; gettimeofday(&t0, NULL);
-        Hit *h = NULL; size_t n = 0; rb_rank_posting_indexed(db, scopes, nscopes, query, 10, &h, &n, NULL);
-        gettimeofday(&t1, NULL); last_n = n; free(h);
-        ms[i] = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_usec - t0.tv_usec) / 1000.0;
+    double *ms = calloc((size_t)runs, sizeof(double));
+    size_t last_n = 0;
+    if (!ms || !nscopes) rc = RB_ERR_IO;
+    for (int64_t i = -5; i < runs && !rc; i++) {
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        Hit *h = NULL;
+        rc = rb_rank_posting_indexed(db, scopes, nscopes, query, 10, &h, &last_n, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        free(h);
+        if (i >= 0) ms[i] = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
     }
     rb_free_scopes(scopes, nscopes); rb_db_close(db);
-    for (int64_t i = 0; i < runs; i++) for (int64_t j = i + 1; j < runs; j++) if (ms[j] < ms[i]) { double t = ms[i]; ms[i] = ms[j]; ms[j] = t; }
+    if (rc) {
+        free(ms);
+        return rb_write_cli_err(out, out_cap, rc, rb_rc_to_code(rc), NULL, "benchmark search failed");
+    }
+    qsort(ms, (size_t)runs, sizeof(*ms), compare_elapsed);
     int64_t p95i = (int64_t)((double)(runs - 1) * 0.95);
     char buf[256];
     int n = snprintf(buf, sizeof(buf), "{\"ok\":true,\"runs\":%lld,\"hits\":%zu,\"minMs\":%.3f,\"medianMs\":%.3f,\"p95Ms\":%.3f,\"maxMs\":%.3f}",

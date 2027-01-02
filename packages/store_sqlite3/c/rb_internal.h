@@ -30,7 +30,7 @@
 #include "db.h"
 #include "json_mini.h"
 
-#define RB_VERSION "0.5.0"
+#define RB_VERSION "0.6.0"
 #define RB_BLOOD_RUNTIME "blood 0.0.25"
 #define RB_MCP_PROTOCOL "2026-07-28"
 #define RB_LATEST_SCHEMA 6
@@ -39,7 +39,7 @@
 #define RB_BUSY_TIMEOUT_MS 5000
 #define RB_MAX_MEMORY_BYTES 280
 #define RB_MAX_SCOPE_BYTES 256
-#define RB_MAX_ID_BYTES 256
+#define RB_MAX_ID_BYTES 128
 #define RB_MAX_PRINCIPAL_ID_BYTES 256
 #define RB_MAX_PROV_FIELD_BYTES 128
 #define RB_MAX_OP_ID_BYTES 256
@@ -133,12 +133,6 @@ typedef struct {
     char text[320];
     double score;
 } Hit;
-
-typedef struct {
-    char term[128];
-    int all;
-    int kept;
-} TermCount;
 
 typedef struct {
     int64_t seq;
@@ -243,11 +237,6 @@ int rb_run_wal_checkpoint_truncate(sqlite3 *db);
 int rb_run_wal_scrub_and_vacuum(sqlite3 *db, const char *path, int *out_swapped);
 
 /* Tokenizer & ranking (shim.c) */
-int rb_is_stop_word(const char *tok);
-int rb_fold_cp(uint32_t cp, char *out);
-void rb_stem_token(const char *tok, char *out, size_t cap);
-void rb_tokenize_counts(const char *text, TermCount **exact, size_t *n_exact,
-                        TermCount **stems, size_t *n_stems, int *len_all, int *len_kept);
 int rb_index_memory_terms(RbDb *db, int64_t position, const char *memory_id,
                           const char *scope, int64_t seq, const char *text);
 int rb_remove_memory_terms(RbDb *db, int64_t position);
@@ -266,6 +255,8 @@ void rb_append_memory_row_json(RbStmt *s, int col_id, SBuf *out);
 void rb_append_xml_memory(SBuf *out, const char *id, const char *scope, int64_t rev,
                           int64_t at_ms, const char *trust, const char *text,
                           const char *status_prefix);
+int rb_build_ranked_xml(RbDb *db, char **scopes, size_t ns, const char *query, int is_find,
+                        int64_t limit, int64_t budget, SBuf *xml, IdList *ids, int *empty);
 int rb_build_wake_xml(RbDb *db, const char *scope, int64_t budget_bytes,
                       SBuf *xml, IdList *out_ids, SBuf *pinned_json);
 int rb_record_exposures_in_tx(RbDb *db, const char *carrier_id, const char *carrier_kind,
