@@ -123,6 +123,10 @@ try {
     const bloodJson = JSON.parse(bloodOut.stdout);
     assert.deepEqual(bloodJson, tsJson, `complete find response for ${q}`);
     assert.equal(bloodPlain.stdout, tsPlain.stdout, `rendered find response for ${q}`);
+    if (q === "tag") {
+      assert.equal(bloodJson.data.results.length, 1);
+      assert.ok(bloodPlain.stdout.includes("Check &lt;tag&gt; &amp; &quot;q&quot;"));
+    }
     queryChecks++;
   }
 

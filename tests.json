@@ -1,111 +1,125 @@
 {
-  "candidate": "0.5.0",
-  "baseline": "5e2a2a1",
+  "candidate": "0.6.0",
+  "baseline": "7a695636258001750241c6a937f7ba5ca706b79e",
+  "reference": "relembra@1.0.0-beta.23",
+  "sha256": {
+    "relembra-darwin-arm64": "09329854d47d026e8fe89e28c5347f6c758f1fb72c844f7ff6d2948b3ecb7820",
+    "relembra-linux-x64": "f45d9be2c78dea4a7f2925dff41d7c2904d02077e8861bd9317052514f7286f3",
+    "reference-cli": "1fa264aae9a1efe36eee332ce9a6234e4dc00f4daf1c41a38047dd9024ab4e22",
+    "reference-tarball": "46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952"
+  },
   "checks": [
     {
-      "id": "sync",
-      "command": "git fetch --all --prune --tags && git rev-list --left-right --count origin/main...HEAD",
-      "expected": "No missing upstream commits",
+      "id": "blood",
+      "command": "scripts/init.sh && blood test --release --engine native && bun scripts/unicode.ts",
+      "expected": "Check Blood 0.0.25 and Unicode",
       "status": "passed",
-      "evidence": "0 behind 5e2a2a1"
+      "evidence": "7/7 uncached, Unicode 17.0 verified. All C translation units passed Clang -std=c11 -Wall -Wextra -Werror -fsyntax-only."
     },
     {
       "id": "baseline",
-      "command": "relembra --store-stdio",
-      "expected": "Old binary refuses the new protocol",
+      "command": "cd \"$TS_ROOT\" && RELEMBRA_BINARY=\"$TS_BIN\" bun test ./test/cli",
+      "expected": "Run the TypeScript reference",
       "status": "passed",
-      "evidence": "Blood 0.4.0 returned unknown-command"
-    },
-    {
-      "id": "blood",
-      "command": "BLOOD_TOOLCHAIN=0.0.25 blood check",
-      "expected": "Valid workspace",
-      "status": "passed",
-      "evidence": "ok: check"
-    },
-    {
-      "id": "mcp",
-      "command": "bun scripts/mcp-contract.ts",
-      "expected": "Definitions match the TypeScript source",
-      "status": "passed",
-      "evidence": "10 tools matched"
+      "evidence": "282/282 across 22 files."
     },
     {
       "id": "native",
-      "command": "BLOOD_TOOLCHAIN=0.0.25 blood test",
-      "expected": "All native tests pass",
+      "command": "bun scripts/upstream.ts",
+      "expected": "Match CLI and shared Store contracts",
       "status": "passed",
-      "evidence": "7 executed, 7 passed, zero skipped or refused."
+      "evidence": "282/282 CLI, 137/137 Store on SQLite and PostgreSQL. Only the expected native version was adapted in memory."
     },
     {
-      "id": "postgres",
-      "command": "RELEMBRA_BINARY=/absolute/path/to/relembra python3 scripts/postgres-e2e.py",
-      "expected": "A disposable cluster exercises native CLI and MCP without a JavaScript runtime",
+      "id": "mcp",
+      "command": "bun scripts/mcp-contract.ts && bun scripts/diff-conformance.ts",
+      "expected": "Compare definitions, guard, postings, JSON, XML and exports",
       "status": "passed",
-      "evidence": "11 groups passed, covering schema migration, independent writers, redaction, transfer, handoff and failure recovery."
+      "evidence": "10 tools, 15 guard checks, 16 queries and 9 export lines matched. 0.5.0 failed Unicode postings. Deliberately unescaped XML failed the new text assertion."
     },
     {
-      "id": "cli",
-      "command": "RELEMBRA_BINARY=$BLOOD_BIN RELEMBRA_REQUIRE_BINARY=1 RELEMBRA_BLOOD_TEST_BINARY=$BLOOD_BIN bun test ./test/cli --timeout 30000",
-      "expected": "Check the exact native binary in the TypeScript suite with its installer checksum",
+      "id": "context",
+      "command": "bun scripts/context-parity.ts && bun scripts/audit-parity.ts",
+      "expected": "Compare context and audit output",
       "status": "passed",
-      "evidence": "282 passed across 22 files with 8743 assertions. The initial temporary fixture lacked the checksum, Bun preload and MCP client. Restored the frozen inputs and ran every file."
-    },
-    {
-      "id": "extra",
-      "command": "node scripts/cli-parity.ts",
-      "expected": "Exercise successful and refused commands with and without Git",
-      "status": "passed",
-      "evidence": "Exit 0 using CLI_BIN set to this build. A separate real-process smoke check exercised scoped handoffs with optimistic concurrency and MCP."
-    },
-    {
-      "id": "review",
-      "command": "git diff --check origin/main...HEAD && gitleaks git --redact=100",
-      "expected": "Clean candidate and separate standards and spec reviews",
-      "status": "passed",
-      "evidence": "Independent reviews identified eight fixes. A separate verification confirmed the fixes and requested explicit proof of native execution. The retained tarball now prints the verified digest inside both successful Blood branches. Both consumers reject 0.4.0."
+      "evidence": "12 CLI renderings, 3 MCP calls and audit comparison passed."
     },
     {
       "id": "durable",
-      "command": "scripts/with-postgres.sh bun test ./test/blood.test.ts in the TypeScript source with RELEMBRA_BLOOD_TEST_BINARY",
-      "expected": "All shared Store cases on both backends",
+      "command": "bash scripts/b0-cross-runtime-check.sh",
+      "expected": "Verify interop, integrity, crash recovery, erasure, migration and replay",
       "status": "passed",
-      "evidence": "69 SQLite and 68 PostgreSQL cases in separate runs, including peer upgrades, rollback, WAL cleanup and concurrent TS/native writers."
+      "evidence": "8 groups passed."
     },
     {
-      "id": "comparison",
-      "command": "bun scripts/diff-conformance.ts && bash scripts/b0-cross-runtime-check.sh && bun scripts/b3-dropin-e2e.ts",
-      "expected": "Guard, ranking, wake, migrations, handoffs, MCP and launchers agree",
+      "id": "cli",
+      "command": "node scripts/cli-parity.ts && bun scripts/b3-dropin-e2e.ts",
+      "expected": "Verify launcher, scopes, trust, persistence and both MCP protocol eras",
       "status": "passed",
-      "evidence": "10 guard cases, 6 queries, byte-identical wake, 5 export records, B0 cross-runtime pass and 11/11 drop-in groups. The launcher run used real launchers and isolated synthetic stores."
+      "evidence": "CLI parity and all 12 drop-in groups passed."
     },
     {
       "id": "bot",
-      "command": "bun scripts/handoff-bot-e2e.ts && bun scripts/audit-parity.ts",
-      "expected": "Review isolation, expiry, hint privacy and report parity",
+      "command": "bun scripts/handoff-bot-e2e.ts",
+      "expected": "Check host binding, restart, revisions and isolation",
       "status": "passed",
-      "evidence": "Compared both executables on expired revisions. Resume leaves the checkpoint hidden, while take or done remove the expired row and report not-found."
+      "evidence": "Passed with synthetic handoffs."
+    },
+    {
+      "id": "postgres",
+      "command": "python3 scripts/postgres-e2e.py",
+      "expected": "Check PostgreSQL through CLI and MCP",
+      "status": "passed",
+      "evidence": "12 groups passed including external changes, schema refusal, rollback, recovery and JSONL exchange."
     },
     {
       "id": "eval",
-      "command": "bun eval/main.ts -- \"$BLOOD_BIN\" --eval-candidate",
-      "expected": "The TypeScript evaluator accepts the native release",
+      "command": "cd \"$TS_ROOT\" && bun eval/main.ts -- \"$RELEMBRA_BINARY\" --eval-candidate",
+      "expected": "Verify bilingual retrieval",
       "status": "passed",
-      "evidence": "40 cases in two languages. Zero failures and zero leaks in find, brief or wake."
+      "evidence": "20 English and 20 Portuguese cases passed. No leaks, superseded entries or label violations."
     },
     {
       "id": "package",
-      "command": "node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
-      "expected": "Both installed consumers verify the host, native SQLite read-only, private backup, reopen and Unicode",
+      "command": "cd \"$TS_ROOT\" && node scripts/pack-smoke.ts --tarball \"$TARBALL\" && bun scripts/pack-smoke.ts --tarball \"$TARBALL\"",
+      "expected": "Install the published package with the native Store",
       "status": "passed",
-      "evidence": "Node 26.15.0 and Bun 1.4.4 verified tarball 46a6815b4e066796bd1c0789a3dcae04e1dd011cc6415f390b74cac0f82e2952 with Blood 5ea6097a35fa0f5f47da2b9d564dc147c2cb35bab6b115e8fe113284fa98e1cc. Both rejected the 0.4.0 control."
+      "evidence": "Node 26.15.0 and Bun 1.5.1 passed read-only, backup, reopen and Unicode."
     },
     {
       "id": "linux",
-      "command": "scripts/build-linux.sh && \"$LLVM_BIN/llvm-readelf\" -V -d bin/relembra-linux-x64",
-      "expected": "x86-64 baseline with declared dynamic libraries, valid identity and no cross-bot fallback",
+      "command": "scripts/build-linux.sh",
+      "expected": "Exercise amd64 SQLite and PostgreSQL",
       "status": "passed",
-      "evidence": "Blood 0.0.25 and Clang/LLD 22.1.8. ELF 0476b6611ee11192490fb27149a8151b22416a26f4090b9d30f0822cf590458f, GLIBC through 2.38, libsqlite3.so.0, libc and libm. Four Linux consumers passed. Two report driver unavailable as expected."
+      "evidence": "Both backends passed init, note, find, wake, blank refusal, check and repeated MCP in an offline Linux PostgreSQL 17.11 container."
+    },
+    {
+      "id": "comparison",
+      "command": "node scripts/compare-versions.mjs",
+      "expected": "Compare the same 20,000 notes to 0.5.0",
+      "status": "passed",
+      "evidence": "Dense find median 29.738 to 15.168 ms. Wake median 30.204 to 11.623 ms. See docs/PERFORMANCE.md."
+    },
+    {
+      "id": "bench-program",
+      "command": "cargo test --locked --manifest-path site/tools/rust/Cargo.toml && node site/tools/parity.mjs \"$RELEMBRA_BINARY\" \"$RUST_BIN\"",
+      "expected": "Verify the Rust benchmark subset",
+      "status": "passed",
+      "evidence": "6 Rust tests passed. Matched 2,543 notes, 10,559 index rows, 800 searches, 240 wake calls and 600 MCP reads. Formatting and Clippy passed."
+    },
+    {
+      "id": "site",
+      "command": "BASE_PATH=/relembra-blood site/build.sh",
+      "expected": "Check the site with Blood 0.0.29 and Chromium",
+      "status": "passed",
+      "evidence": "18/18. Both languages passed at 1440 and 375 pixels including invalid input. No console errors, CSP violations, layout shift or horizontal overflow."
+    },
+    {
+      "id": "complexity",
+      "command": "cccc --no-cache --min 0 packages/store_sqlite3/c scripts site/tools",
+      "expected": "Measure supported targets for pruning",
+      "status": "passed",
+      "evidence": "cccc 1.8.0 analyzed 42 files. Replaced an isolated reference renderer check with cross-runtime XML assertions."
     }
   ]
 }

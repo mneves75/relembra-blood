@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 — 2027-01-01
+
+- Reduce search allocations, preserve full-length terms, reuse result lookups
+  and return full-precision BM25 scores. Search uses Unicode 17 decomposition,
+  case context, marks and word categories compatible with the TypeScript host.
+- Align note validation, identifier limits, summary coverage, trust ordering,
+  context budgets and MCP responses with TypeScript 1.0.0-beta.23.
+- Keep an MCP connection between calls, revalidate schema and access, release
+  snapshots promptly and check existing exposures in one read.
+- Bound wake candidates using trusted rows, preserving ties, older pins,
+  revised notes, malformed metadata checks and an unbounded fallback.
+- Share the synthetic benchmark corpus and verify result equality before timing.
+  Refresh both locales and recordings, reuse search data in the browser and
+  reduce the WebAssembly payload from 494,333 to 338,516 bytes.
+- Retain SQLite schema 6, PostgreSQL schema 4 and the JSONL format. Opening a
+  store preserves older index entries. See [upgrade notes](docs/PERFORMANCE.md).
+
 ## 0.5.0 — 2026-12-30
 
 - Add a native transactional Store for the optional `relembra/blood` host

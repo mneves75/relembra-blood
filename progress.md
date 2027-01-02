@@ -27,3 +27,20 @@
 - The 11 standalone PostgreSQL groups passed again on 18.7. The shared suite
   passed on PostgreSQL 17.11 and SQLite with the reviewed macOS executable.
   See `tests.json` for the artifact identities and verification commands.
+
+## 0.6.0 • Search, context and persistent sessions
+
+- Verified that 0.5.0 lost Unicode postings on a shared synthetic store.
+  Rechecked the same fixture after replacing the tokenizer, preserving
+  term lengths and using round-trip scores.
+- Measured both releases against the same 20,000 notes. Dense find used
+  26.034 MB at peak, down from 94.503 MB. Median wake fell from 30.204 to
+  11.623 ms. The macOS executable grew by 82,960 bytes.
+- Ran TypeScript 1.0.0-beta.23's CLI suite against both executables. Each
+  passed 282 cases. Blood also passed all 137 shared Store cases. Only the
+  expected native release identifier is supplied by the version adapter.
+- Confirmed that the XML check fails even if both executables return
+  the same incorrectly unescaped markup. The genuine outputs passed.
+- Rechecked both Linux storage backends, the published Node and Bun package
+  and the bilingual site. See [verification evidence](tests.json) and
+  [measurement and upgrade notes](docs/PERFORMANCE.md).

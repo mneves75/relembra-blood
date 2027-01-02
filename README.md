@@ -2,11 +2,45 @@
 
 Clean-room MIT Blood (`0.0.25`) port of `relembra` core, formal models, MCP session, and CLI with native storage for SQLite schema 6 and PostgreSQL schema 4.
 
+[Try the interactive examples](https://mneves75.github.io/relembra-blood/) or
+[download v0.6.0](https://github.com/mneves75/relembra-blood/releases/tag/v0.6.0).
+
+## Install the CLI
+
+Run this in an empty directory on Apple Silicon macOS or x86-64 Linux with glibc
+2.38+ and system SQLite. It checks the selected binary before installing it.
+
+```sh
+(
+  set -eu
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) asset=relembra-darwin-arm64 ;;
+    Linux-x86_64) asset=relembra-linux-x64 ;;
+    *) echo "Build from source on this platform" >&2; exit 1 ;;
+  esac
+  release=https://github.com/mneves75/relembra-blood/releases/download/v0.6.0
+  curl -fsSLO "$release/$asset"
+  curl -fsSLO "$release/SHA256SUMS"
+  grep "  $asset$" SHA256SUMS > "$asset.sha256"
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c "$asset.sha256"
+  else
+    shasum -a 256 -c "$asset.sha256"
+  fi
+  mkdir -p "$HOME/.local/bin"
+  install -m 755 "$asset" "$HOME/.local/bin/relembra"
+  "$HOME/.local/bin/relembra" --version
+)
+```
+
+From a Git checkout run `relembra init` and `relembra mcp-config` to print
+the integration snippets. Keep private backups of important stores.
+
 ## Use from Node or Bun
 
 The optional [Relembra package](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23)
 exposes `relembra/blood` in 1.0.0-beta.23. Supply an absolute path to the verified
-0.5.0 executable. The package does not install or locate a binary for you.
+0.6.0 executable. The package does not install or locate a binary for you.
 
 ```ts
 import { createRelembra } from "relembra";
@@ -145,17 +179,19 @@ Run `bun scripts/handoff-bot-e2e.ts` after building `bin/relembra`.
 
 Why not `pkg/bsqlite`? Blood `0.0.25` `pkg/bsqlite` refuses writes on expression indexes (`memories_by_origin`), lacks `PRAGMA secure_delete = ON`, `PRAGMA data_version`, and `VACUUM INTO`, and defaults new files to `0644`.
 
-## Historical results (Phases B0–B2)
+## Performance and data compatibility
 
-- **B0 kill-gate (`scripts/b0-cross-runtime-check.sh`):** PASS (bidirectional Schema 6 interop Blood <-> TS, `memories_by_origin` intact, mode `0600`, symlink refusal, concurrent writers, `kill -9` crash recovery, `PRAGMA integrity_check = ok`, 0 canary bytes in raw `.db`/`-wal`/`-shm`, `walScrubPending = false`).
-- **B1 differential conformance (`scripts/diff-conformance.ts`):** PASS (10/10 guard cases, 6/6 pt-BR/en queries, byte-identical `wake`, 5/5 JSONL export records).
-- **B1 formal verification (`blood test`):** 7/7 tests pass, including 4 exhaustive BFS proofs and 4 `verify.breaks` mutation gates.
-- **B2 real TS eval harness (`../relembra` `bun run eval -- ../relembra-blood/bin/relembra --eval-candidate`):** **gate: PASS** (40/40 en + pt-BR: `hit@5 = 1`, `MRR = 1`, `abstention = 1`, `scope denial = 1`, `wake coverage = 1`, `leaks = 0`, `superseded served = 0`, `label violations = 0`, `failed = 0`, `restarts = 0`).
-- **Benchmarks (`BENCHMARK-B0.md`, `BENCHMARK-B2.md`):**
-  - Cold 1,000-memory `wake`: **4.99 ms** median vs Bun AOT **16.19 ms**.
-  - Cold 1,000-memory `find`: **6.09 ms** median vs Bun AOT **14.13 ms**.
-  - Warm 20,000-memory `find` (posting-list index, 100 runs): **1.292 ms** median, **1.857 ms** p95 (target `<= 50 ms`).
-  - Cold 20,000-memory `find` (25 runs): **10.01 ms** median (**23.06 ms** p95) vs Bun AOT **30.31 ms** median (**79.75 ms** p95).
+On the same 20,000-note SQLite store, a search matching every note took
+15.17 ms at the median in 0.6.0, down from 29.74 ms in 0.5.0. Peak resident
+memory fell from 94.50 to 26.03 MB. Median `wake` time fell from 30.20 to
+11.62 ms. A selective query was nearly unchanged. See the
+[measurements and reproduction steps](docs/PERFORMANCE.md).
+
+The native indexer and guard now share Unicode 17 tables. New and revised
+notes use the updated tokenizer. Opening an existing store preserves its
+postings and uses the same SQLite 6 and PostgreSQL 4 schemas. For an older
+index that missed Unicode terms, verify a JSONL export in a separate fresh
+store before switching. Keep the original store and its backup.
 
 ## CLI, MCP and library compatibility
 
@@ -165,14 +201,15 @@ their checkouts. Set `TS_ROOT` to the reference checkout and `TS_BIN` to its
 the reference dependencies with its `scripts/init.sh` first. In this checkout,
 `scripts/init.sh` checks the version declarations, runs Blood checks and tests,
 then builds `bin/relembra` and its installer sidecar `bin/relembra.sha256`.
-The optional launcher
-check also needs the local agy, sim and sync launchers and `RELEMBRA_SYNC_BIN`.
+The optional launcher check also needs the local agy, sim and sync launchers and `RELEMBRA_SYNC_BIN`.
 
 ```sh
 scripts/init.sh
 bun scripts/mcp-contract.ts
 bun scripts/audit-parity.ts
 bun scripts/diff-conformance.ts
+bun scripts/context-parity.ts
+bun scripts/unicode.ts
 TS_REPO="$TS_ROOT" bash scripts/b0-cross-runtime-check.sh
 bun scripts/handoff-bot-e2e.ts
 node scripts/cli-parity.ts
@@ -182,6 +219,12 @@ bun scripts/upstream.ts
 native="$PWD/bin/relembra"
 (cd "$TS_ROOT" && bun eval/main.ts -- "$native" --eval-candidate)
 ```
+
+The beta.23 CLI tests hardcode the previous native version. The runner
+preloads [a fail-closed version adapter](scripts/upstream-version.ts) that
+substitutes only the expected Blood version in memory, using the native
+manifest. Changes to the upstream pin require review. The reference executable,
+test files, behavioral assertions and expected TypeScript version stay intact.
 
 The upstream runner checks the executable's own version, the reference help URL
 and the native storage profile. It then exercises the same durable Store cases

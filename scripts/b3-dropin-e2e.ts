@@ -95,7 +95,7 @@ try {
       `scope mismatch for ${l.name}: ts=${JSON.stringify({ s: tj.scope, g: tj.globalScope })} blood=${JSON.stringify({ s: bj.scope, g: bj.globalScope })}`,
     );
   }
-  console.log("PASS 1/9: scope parity across 5 git layouts");
+  console.log("PASS 1/12: scope parity across 5 git layouts");
 
   // ------------------------------------------------------------------
   // 2. Real relembra-agy-hook E2E (project + global + handoff hint)
@@ -140,7 +140,7 @@ try {
       sysMsg.includes("Pending work in this checkout"),
     `relembra-agy-hook missing expected content: ${agyOut.stdout}`,
   );
-  console.log("PASS 2/9: real relembra-agy-hook E2E");
+  console.log("PASS 2/12: real relembra-agy-hook E2E");
 
   // ------------------------------------------------------------------
   // 3. relembra hook --budget 1800, fail-open, and --status-only
@@ -166,7 +166,7 @@ try {
     env: cleanEnv({ RELEMBRA_HOME: agyStore, RELEMBRA_GLOBAL_SCOPE: "" }),
   });
   must(hookNoScope.status === 0, `hook did not fail open on missing scope: ${hookNoScope.status}`);
-  console.log("PASS 3/9: hook --budget, --status-only, and fail-open");
+  console.log("PASS 3/12: hook --budget, --status-only, and fail-open");
 
   // ------------------------------------------------------------------
   // 4. Real relembra-sim.ts E2E with Blood first on PATH
@@ -200,7 +200,7 @@ try {
     Array.isArray(histArr) && histArr.length === 1 && histArr[0].round === roundUuid && histArr[0].result === "win",
     `relembra-sim.ts history mismatch: ${simHist.stdout}`,
   );
-  console.log("PASS 4/9: real relembra-sim.ts E2E");
+  console.log("PASS 4/12: real relembra-sim.ts E2E");
 
   // ------------------------------------------------------------------
   // 5. Real Fleet relembra-sync E2E (bind, export, import x2, health)
@@ -238,7 +238,7 @@ try {
   must(sHl.status === 0, `sync health failed: ${sHl.stderr}`);
   const hl = JSON.parse(sHl.stdout);
   must(hl.integrity === "ok" && hl.memories >= 1 && hl.policy_override_hits.count === 0, `sync health unexpected: ${sHl.stdout}`);
-  console.log("PASS 5/9: real relembra-sync E2E (CRDT idempotent)");
+  console.log("PASS 5/12: real relembra-sync E2E (CRDT idempotent)");
 
   // ------------------------------------------------------------------
   // 6. Bidirectional handoff interop + hook hint + TTL expiry
@@ -275,7 +275,7 @@ try {
   must(expSql.status === 0, `sqlite3 expire failed: ${expSql.stderr}`);
   const hoExp = run(bloodBin, ["handoff", "resume", "--json"], { cwd: gHttps, env: hoEnv });
   must(hoExp.status !== 0, `expired handoff should not resume: ${hoExp.stdout}`);
-  console.log("PASS 6/9: bidirectional handoff interop + hook hint + TTL expiry");
+  console.log("PASS 6/12: bidirectional handoff interop + hook hint + TTL expiry");
 
   // ------------------------------------------------------------------
   // 7. Full MCP stdio E2E (all 10 tools + both protocol eras)
@@ -357,7 +357,7 @@ try {
   for (const ln of seq3.stdout.trim().split("\n").filter(Boolean)) r3.set(JSON.parse(ln).id, JSON.parse(ln));
   must(!r3.get(1)?.error && !r3.get(1)?.result?.isError, `mcp10 retract failed: ${JSON.stringify(r3.get(1))}`);
   must(!r3.get(2)?.error && !r3.get(2)?.result?.isError, `mcp10 handoff_done failed: ${JSON.stringify(r3.get(2))}`);
-  console.log("PASS 7/9: full MCP stdio E2E (all 10 tools + dual-era)");
+  console.log("PASS 7/12: full MCP stdio E2E (all 10 tools + dual-era)");
 
   // ------------------------------------------------------------------
   // 8. Owner-trust TTY gate E2E (non-TTY refusal + real PTY confirm + default-trust supersede of owner note)
@@ -436,7 +436,7 @@ sys.exit(rc)
   must(ptySup.status === 0, `PTY supersede of owner note with default trust failed (${ptySup.status}): ${ptySup.stdout}`);
   const supJson = JSON.parse(ptySup.stdout.slice(ptySup.stdout.indexOf('{"ok":true'))).data.memory;
   must(supJson.revision.provenance.trust === "agent" && supJson.status === "live", `PTY supersede trust mismatch: ${JSON.stringify(supJson)}`);
-  console.log("PASS 8/9: owner-trust TTY gate + default-trust supersede of owner note");
+  console.log("PASS 8/12: owner-trust TTY gate + default-trust supersede of owner note");
 
   // ------------------------------------------------------------------
   // 9. Strictly read-only check on a synthetic TS database
@@ -465,7 +465,7 @@ sys.exit(rc)
     `live check mismatch: ts=[${tsMin},${tsMax}] blood=${JSON.stringify(bChkData)}`,
   );
   const tsCount = bChkData.memories;
-  console.log(`PASS 9/9: synthetic TS read-only check (memories=${tsCount}, mtime unchanged)`);
+  console.log(`PASS 9/12: synthetic TS read-only check (memories=${tsCount}, mtime unchanged)`);
 
   // ------------------------------------------------------------------
   // 10. Round-1 review regressions: C1 owner-redact import refusal, C2 concurrent redact, M4 float cursor, M7 hook fail-open
@@ -561,7 +561,7 @@ sys.exit(rc)
   // M7: hook --unknown-flag must fail open with exit 0
   const m7Out = run(bloodBin, ["hook", "--unknown-flag"], { env: c2Env });
   must(m7Out.status === 0, `M7 hook --unknown-flag exited ${m7Out.status}: ${m7Out.stderr}`);
-  console.log("PASS 10/11: Round-1 regressions (C1, C2, M4, M7)");
+  console.log("PASS 10/12: Round-1 regressions (C1, C2, M4, M7)");
 
   // ------------------------------------------------------------------
   // 11. Round-2 regressions: H2 cascade redact, H3 supersede rules, M2 OptMem, M6 MCP batch, M7 bad budget

@@ -1,6 +1,6 @@
 # Native storage for applications
 
-Use `openBloodStore` from `relembra/blood` with Blood 0.5.0 and
+Use `openBloodStore` from `relembra/blood` with Blood 0.6.0 and
 [the TypeScript 1.0.0-beta.23 host](https://github.com/mneves75/relembra/tree/v1.0.0-beta.23).
 The binding is the supported JavaScript API. Its private pipe protocol can change
 with the two packages. The npm package does not ship a copy of the executable.
@@ -49,6 +49,20 @@ read-only snapshot can be unavailable. The adapter reports `snapshot-unavailable
 without retrying a writable open. A read-only open also reports this code if
 the schema version differs from the supported one. A newer peer schema forbids writes, exposure
 recording and backup on an already-open handle.
+
+## MCP sessions and shared data
+
+The stdio server reuses its connection while the store remains valid. It
+checks SQLite directory, database and sidecar permissions, file replacement,
+schema and pending WAL cleanup on subsequent calls. PostgreSQL transactions
+recheck namespace ownership and schema. Each call releases its read snapshot.
+A repeated read can skip a write only after checking every visible ID for
+existing exposure and redaction. Unavailable storage fails closed.
+
+Search and context compare against the TypeScript executable on the same
+SQLite data. The native tokenizer uses generated Unicode 17 tables. Schema
+versions and the JSONL format are unchanged. Existing indexes remain intact
+on open. See [performance and upgrade notes](PERFORMANCE.md).
 
 ## Verification
 
